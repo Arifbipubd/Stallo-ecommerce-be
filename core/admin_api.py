@@ -13,6 +13,7 @@ from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework import generics, permissions, serializers, status
 from rest_framework.authtoken.models import Token
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
@@ -185,18 +186,24 @@ class AdminOrderStatusSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=Order.Status.choices)
 
 
+class AdminOrderPagination(PageNumberPagination):
+    page_size = 10
+    page_size_query_param = "page_size"
+    max_page_size = 50
+
+
 @extend_schema(tags=["Admin"])
 class AdminOrderListView(generics.ListAPIView):
     permission_classes = [IsStaff]
     serializer_class = AdminOrderSerializer
-    pagination_class = None
+    pagination_class = AdminOrderPagination
 
     def get_queryset(self):
         qs = Order.objects.prefetch_related("items__menu_item").select_related("outlet")
         status_filter = self.request.query_params.get("status")
         if status_filter:
             qs = qs.filter(status=status_filter)
-        return qs[:200]
+        return qs
 
 
 @extend_schema(tags=["Admin"], request=AdminOrderStatusSerializer, responses={200: AdminOrderSerializer})
