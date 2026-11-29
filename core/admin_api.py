@@ -1,0 +1,499 @@
+"""
+Staff-only JSON API for the Stallo admin panel (Next.js).
+
+Auth: Django staff users log in with username + password and get a DRF token
+(`Authorization: Token <key>`). All other endpoints require `IsAdminUser`.
+"""
+
+from __future__ import annotations
+
+from django.contrib.auth import authenticate
+from django.db.models import Sum
+from django.utils import timezone
+from drf_spectacular.utils import extend_schema
+from rest_framework import generics, permissions, serializers, status
+from rest_framework.authtoken.models import Token
+from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.views import APIView
+
+from .models import Category, MenuItem, Order, Outlet, TodaysOffer, make_unique_slug
+
+
+class IsStaff(permissions.IsAdminUser):
+    """Staff or superuser — same bar as the Django admin."""
+
+
+# --- auth --------------------------------------------------------------------
+
+class StaffLoginSerializer(serializers.Serializer):
+    username = serializers.CharField()
+    password = serializers.CharField(write_only=True)
+
+    def validate(self, attrs):
+        user = authenticate(
+            username=attrs["username"].strip(),
+            password=attrs["password"],
+        )
+        if user is None or not user.is_active or not user.is_staff:
+            raise serializers.ValidationError("Invalid staff username or password.")
+        attrs["user"] = user
+        return attrs
+
+
+class StaffUserSerializer(serializers.Serializer):
+    username = serializers.CharField()
+    first_name = serializers.CharField()
+    last_name = serializers.CharField()
+    is_superuser = serializers.BooleanField()
+
+
+class StaffAuthResponseSerializer(serializers.Serializer):
+    token = serializers.CharField()
+    user = StaffUserSerializer()
+
+
+def _staff_payload(user):
+    token, _ = Token.objects.get_or_create(user=user)
+    return {
+        "token": token.key,
+        "user": {
+            "username": user.username,
+            "first_name": user.first_name,
+            "last_name": user.last_name,
+            "is_superuser": user.is_superuser,
+        },
+    }
+
+
+@extend_schema(tags=["Admin"], request=StaffLoginSerializer, responses={200: StaffAuthResponseSerializer})
+class StaffLoginView(APIView):
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "auth"
+
+    def post(self, request):
+        serializer = StaffLoginSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return Response(_staff_payload(serializer.validated_data["user"]))
+
+
+@extend_schema(tags=["Admin"], responses={200: StaffAuthResponseSerializer})
+class StaffMeView(APIView):
+    permission_classes = [IsStaff]
+
+    def get(self, request):
+        return Response(_staff_payload(request.user))
+
+
+@extend_schema(tags=["Admin"], request=None, responses={204: None})
+class StaffLogoutView(APIView):
+    permission_classes = [IsStaff]
+
+    def post(self, request):
+        Token.objects.filter(user=request.user).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# --- dashboard ---------------------------------------------------------------
+
+@extend_schema(tags=["Admin"])
+class AdminDashboardView(APIView):
+    permission_classes = [IsStaff]
+
+    def get(self, request):
+        today = timezone.localdate()
+        orders = Order.objects.all()
+        today_orders = orders.filter(created_at__date=today)
+        pending = orders.filter(status=Order.Status.PENDING).count()
+        return Response(
+            {
+                "orders_today": today_orders.count(),
+                "revenue_today": today_orders.exclude(status=Order.Status.CANCELLED).aggregate(
+                    s=Sum("total")
+                )["s"]
+                or 0,
+                "pending_orders": pending,
+                "menu_items": MenuItem.objects.count(),
+                "available_items": MenuItem.objects.filter(is_available=True).count(),
+                "outlets": Outlet.objects.filter(is_active=True).count(),
+            }
+        )
+
+
+# --- orders ------------------------------------------------------------------
+
+class AdminOrderItemSerializer(serializers.Serializer):
+    name = serializers.CharField()
+    quantity = serializers.IntegerField()
+    unit_price = serializers.IntegerField()
+    line_total = serializers.IntegerField()
+
+
+class AdminOrderSerializer(serializers.ModelSerializer):
+    order_id = serializers.CharField(source="public_id", read_only=True)
+    outlet = serializers.SerializerMethodField()
+    items = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Order
+        fields = [
+            "order_id",
+            "status",
+            "mode",
+            "payment_method",
+            "customer_name",
+            "phone",
+            "address",
+            "landmark",
+            "outlet",
+            "pickup_time",
+            "notes",
+            "subtotal",
+            "delivery_fee",
+            "total",
+            "items",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [f for f in fields if f != "status"]
+
+    def get_outlet(self, obj):
+        return obj.outlet.name if obj.outlet_id else None
+
+    def get_items(self, obj):
+        return [
+            {
+                "name": i.name,
+                "quantity": i.quantity,
+                "unit_price": i.unit_price,
+                "line_total": i.line_total,
+            }
+            for i in obj.items.all()
+        ]
+
+
+class AdminOrderStatusSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(choices=Order.Status.choices)
+
+
+@extend_schema(tags=["Admin"])
+class AdminOrderListView(generics.ListAPIView):
+    permission_classes = [IsStaff]
+    serializer_class = AdminOrderSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        qs = Order.objects.prefetch_related("items").select_related("outlet")
+        status_filter = self.request.query_params.get("status")
+        if status_filter:
+            qs = qs.filter(status=status_filter)
+        return qs[:200]
+
+
+@extend_schema(tags=["Admin"], request=AdminOrderStatusSerializer, responses={200: AdminOrderSerializer})
+class AdminOrderDetailView(APIView):
+    permission_classes = [IsStaff]
+
+    def get_object(self, order_id: str):
+        return (
+            Order.objects.prefetch_related("items")
+            .select_related("outlet")
+            .filter(public_id=order_id)
+            .first()
+        )
+
+    def get(self, request, order_id: str):
+        order = self.get_object(order_id)
+        if not order:
+            return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(AdminOrderSerializer(order).data)
+
+    def patch(self, request, order_id: str):
+        order = self.get_object(order_id)
+        if not order:
+            return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
+        serializer = AdminOrderStatusSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        order.status = serializer.validated_data["status"]
+        order.save(update_fields=["status", "updated_at"])
+        return Response(AdminOrderSerializer(order).data)
+
+
+# --- categories --------------------------------------------------------------
+
+class AdminCategorySerializer(serializers.ModelSerializer):
+    id = serializers.CharField(source="slug", read_only=True)
+
+    class Meta:
+        model = Category
+        fields = ["id", "name"]
+
+
+@extend_schema(tags=["Admin"])
+class AdminCategoryListView(generics.ListAPIView):
+    permission_classes = [IsStaff]
+    serializer_class = AdminCategorySerializer
+    pagination_class = None
+    queryset = Category.objects.filter(is_active=True)
+
+
+# --- menu --------------------------------------------------------------------
+
+class AdminMenuItemSerializer(serializers.ModelSerializer):
+    id = serializers.CharField(source="slug", read_only=True)
+    category = serializers.CharField(source="category.slug", read_only=True)
+    category_name = serializers.CharField(source="category.name", read_only=True)
+    image = serializers.SerializerMethodField()
+    offer_price = serializers.IntegerField(read_only=True, allow_null=True)
+
+    class Meta:
+        model = MenuItem
+        fields = [
+            "id",
+            "name",
+            "price",
+            "offer_price",
+            "category",
+            "category_name",
+            "blurb",
+            "image",
+            "featured",
+            "is_available",
+            "sort_order",
+        ]
+
+    def get_image(self, obj):
+        if not obj.image:
+            return None
+        url = obj.image.url
+        request = self.context.get("request")
+        return request.build_absolute_uri(url) if request and url.startswith("/") else url
+
+
+class AdminMenuItemWriteSerializer(serializers.ModelSerializer):
+    category = serializers.SlugRelatedField(slug_field="slug", queryset=Category.objects.all())
+    image = serializers.ImageField(required=False, allow_null=True)
+
+    class Meta:
+        model = MenuItem
+        fields = [
+            "name",
+            "price",
+            "category",
+            "blurb",
+            "image",
+            "featured",
+            "is_available",
+            "sort_order",
+        ]
+
+    def validate(self, attrs):
+        creating = self.instance is None
+        image = attrs.get("image", serializers.empty)
+        if creating and (image is serializers.empty or image in (None, "")):
+            raise serializers.ValidationError({"image": "A product photo is required."})
+        return attrs
+
+
+@extend_schema(tags=["Admin"])
+class AdminMenuListView(generics.ListCreateAPIView):
+    permission_classes = [IsStaff]
+    pagination_class = None
+    queryset = MenuItem.objects.select_related("category", "offer").all()
+
+    def get_serializer_class(self):
+        if self.request.method == "POST":
+            return AdminMenuItemWriteSerializer
+        return AdminMenuItemSerializer
+
+    def create(self, request, *args, **kwargs):
+        serializer = AdminMenuItemWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        item = serializer.save()
+        return Response(
+            AdminMenuItemSerializer(item, context={"request": request}).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+@extend_schema(tags=["Admin"], request=AdminMenuItemWriteSerializer, responses={200: AdminMenuItemSerializer})
+class AdminMenuDetailView(APIView):
+    permission_classes = [IsStaff]
+
+    def get_object(self, slug: str):
+        return MenuItem.objects.select_related("category", "offer").filter(slug=slug).first()
+
+    def get(self, request, slug: str):
+        item = self.get_object(slug)
+        if not item:
+            return Response({"detail": "Menu item not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(AdminMenuItemSerializer(item, context={"request": request}).data)
+
+    def patch(self, request, slug: str):
+        item = self.get_object(slug)
+        if not item:
+            return Response({"detail": "Menu item not found."}, status=status.HTTP_404_NOT_FOUND)
+        serializer = AdminMenuItemWriteSerializer(item, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(AdminMenuItemSerializer(item, context={"request": request}).data)
+
+    def delete(self, request, slug: str):
+        item = self.get_object(slug)
+        if not item:
+            return Response({"detail": "Menu item not found."}, status=status.HTTP_404_NOT_FOUND)
+        item.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# --- offers / outlets --------------------------------------------------------
+
+class AdminOfferSerializer(serializers.ModelSerializer):
+    menu_item_id = serializers.CharField(source="menu_item.slug", read_only=True)
+    menu_item_name = serializers.CharField(source="menu_item.name", read_only=True)
+    regular_price = serializers.IntegerField(source="menu_item.price", read_only=True)
+    offer_price = serializers.IntegerField(required=False, allow_null=True)
+
+    class Meta:
+        model = TodaysOffer
+        fields = [
+            "id",
+            "menu_item_id",
+            "menu_item_name",
+            "regular_price",
+            "offer_price",
+            "sort_order",
+            "is_active",
+        ]
+        read_only_fields = ["id", "menu_item_id", "menu_item_name", "regular_price"]
+
+
+class AdminOfferCreateSerializer(serializers.Serializer):
+    menu_item_id = serializers.CharField()
+    offer_price = serializers.IntegerField(required=False, allow_null=True)
+    sort_order = serializers.IntegerField(required=False, default=0)
+    is_active = serializers.BooleanField(required=False, default=True)
+
+    def validate_menu_item_id(self, value):
+        item = MenuItem.objects.filter(slug=value).first()
+        if not item:
+            raise serializers.ValidationError("Menu item not found.")
+        if TodaysOffer.objects.filter(menu_item=item).exists():
+            raise serializers.ValidationError("That item is already an offer.")
+        return value
+
+    def validate(self, attrs):
+        item = MenuItem.objects.get(slug=attrs["menu_item_id"])
+        offer_price = attrs.get("offer_price")
+        if offer_price is not None and offer_price >= item.price:
+            raise serializers.ValidationError(
+                {"offer_price": f"Offer price must be lower than the regular price (৳{item.price})."}
+            )
+        attrs["menu_item"] = item
+        return attrs
+
+    def create(self, validated_data):
+        return TodaysOffer.objects.create(
+            menu_item=validated_data["menu_item"],
+            offer_price=validated_data.get("offer_price"),
+            sort_order=validated_data.get("sort_order", 0),
+            is_active=validated_data.get("is_active", True),
+        )
+
+
+@extend_schema(tags=["Admin"])
+class AdminOfferListView(generics.ListCreateAPIView):
+    permission_classes = [IsStaff]
+    pagination_class = None
+    queryset = TodaysOffer.objects.select_related("menu_item").all()
+
+    def get_serializer_class(self):
+        if self.request.method == "POST":
+            return AdminOfferCreateSerializer
+        return AdminOfferSerializer
+
+    def create(self, request, *args, **kwargs):
+        serializer = AdminOfferCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        offer = serializer.save()
+        return Response(AdminOfferSerializer(offer).data, status=status.HTTP_201_CREATED)
+
+
+@extend_schema(tags=["Admin"], request=AdminOfferSerializer, responses={200: AdminOfferSerializer})
+class AdminOfferDetailView(APIView):
+    permission_classes = [IsStaff]
+
+    def patch(self, request, pk: int):
+        offer = TodaysOffer.objects.select_related("menu_item").filter(pk=pk).first()
+        if not offer:
+            return Response({"detail": "Offer not found."}, status=status.HTTP_404_NOT_FOUND)
+        serializer = AdminOfferSerializer(offer, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(AdminOfferSerializer(offer).data)
+
+    def delete(self, request, pk: int):
+        offer = TodaysOffer.objects.filter(pk=pk).first()
+        if not offer:
+            return Response({"detail": "Offer not found."}, status=status.HTTP_404_NOT_FOUND)
+        offer.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AdminOutletSerializer(serializers.ModelSerializer):
+    id = serializers.CharField(source="slug", read_only=True)
+
+    class Meta:
+        model = Outlet
+        fields = ["id", "name", "phone", "address", "is_active", "sort_order"]
+
+
+class AdminOutletWriteSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Outlet
+        fields = ["name", "phone", "address", "is_active", "sort_order"]
+
+    def create(self, validated_data):
+        outlet = Outlet(**validated_data)
+        outlet.slug = make_unique_slug(outlet, outlet.name, "outlet")
+        outlet.save()
+        return outlet
+
+
+@extend_schema(tags=["Admin"])
+class AdminOutletListView(generics.ListCreateAPIView):
+    permission_classes = [IsStaff]
+    pagination_class = None
+    queryset = Outlet.objects.all()
+
+    def get_serializer_class(self):
+        if self.request.method == "POST":
+            return AdminOutletWriteSerializer
+        return AdminOutletSerializer
+
+    def create(self, request, *args, **kwargs):
+        serializer = AdminOutletWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        outlet = serializer.save()
+        return Response(AdminOutletSerializer(outlet).data, status=status.HTTP_201_CREATED)
+
+
+@extend_schema(tags=["Admin"], request=AdminOutletWriteSerializer, responses={200: AdminOutletSerializer})
+class AdminOutletDetailView(APIView):
+    permission_classes = [IsStaff]
+
+    def patch(self, request, slug: str):
+        outlet = Outlet.objects.filter(slug=slug).first()
+        if not outlet:
+            return Response({"detail": "Outlet not found."}, status=status.HTTP_404_NOT_FOUND)
+        serializer = AdminOutletWriteSerializer(outlet, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(AdminOutletSerializer(outlet).data)
+
+    def delete(self, request, slug: str):
+        outlet = Outlet.objects.filter(slug=slug).first()
+        if not outlet:
+            return Response({"detail": "Outlet not found."}, status=status.HTTP_404_NOT_FOUND)
+        outlet.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)

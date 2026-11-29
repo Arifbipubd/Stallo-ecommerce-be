@@ -1,11 +1,13 @@
 # Deploying Stallo on AWS (one server)
 
-One small server runs three containers: the storefront, the API and Caddy, which serves both over HTTPS and
-renews the certificates by itself. Everything is started with one `docker compose` command from this folder.
+One small server runs four containers: the storefront, the staff admin panel, the API and Caddy, which
+serves them over HTTPS and renews the certificates by itself. Everything is started with one
+`docker compose` command from this folder.
 
 ```
-visitor ──https──> Caddy ──> web  (Next.js storefront)   https://SITE_DOMAIN
-                         └─> api  (Django, gunicorn)     https://API_DOMAIN   (+ /admin/, /api/docs/)
+visitor ──https──> Caddy ──> web    (Next.js storefront)   https://SITE_DOMAIN
+                         ├─> admin  (Next.js staff panel)  https://ADMIN_DOMAIN
+                         └─> api    (Django, gunicorn)     https://API_DOMAIN   (+ /admin/, /api/docs/)
                                      └─ SQLite on a Docker volume
 ```
 
@@ -38,6 +40,7 @@ exit        # log in again so the group change applies
 mkdir stallo && cd stallo
 git clone https://github.com/Arifbipubd/Stallo-ecommerce-be.git stallo-backend
 git clone https://github.com/Arifbipubd/Stallo-ecommerce-fe.git stallo-frontend
+git clone https://github.com/Arifbipubd/Stallo-ecommerce-admin.git stallo-admin-panel
 ```
 
 If the repos are private, GitHub asks for a username and a personal access token instead of a password.
@@ -51,13 +54,17 @@ nano .env
 ```
 
 - **No domain yet:** keep the `sslip.io` names, but put *your* Elastic IP in them with dots changed to dashes.
-  For IP `13.250.10.20`: `SITE_DOMAIN=13-250-10-20.sslip.io` and `API_DOMAIN=api.13-250-10-20.sslip.io`.
+  For IP `13.250.10.20`: `SITE_DOMAIN=13-250-10-20.sslip.io`, `API_DOMAIN=api.13-250-10-20.sslip.io`,
+  and `ADMIN_DOMAIN=admin.13-250-10-20.sslip.io`.
   sslip.io is a free service that turns such a name back into the IP, which is enough for a real HTTPS certificate.
   If the certificate is refused (shared rate limit), wait an hour and retry, or use a real domain.
-- **With a domain:** create two DNS **A records** pointing at the Elastic IP (`stallo.com` and `api.stallo.com`)
-  and use those names.
+- **With a domain (Stallo Food):** create three DNS **A records** pointing at the Elastic IP:
+  - `stallofood.com` → `SITE_DOMAIN`
+  - `api.stallofood.com` → `API_DOMAIN`
+  - `admin.stallofood.com` → `ADMIN_DOMAIN`
 - `DJANGO_SECRET_KEY`: run `openssl rand -hex 32` and paste the result.
-- `DJANGO_SUPERUSER_PASSWORD`: choose a long one. It becomes the admin login on the first start.
+- `DJANGO_SUPERUSER_PASSWORD`: choose a long one. It becomes the staff login for `https://ADMIN_DOMAIN`
+  (and Django `/admin/`) on the first start.
 
 ## 4b. Product pictures (S3 bucket)
 
@@ -109,14 +116,15 @@ a phone photo becomes about 100 KB. Replacing or deleting a picture, or deleting
 
 ```bash
 docker compose up -d --build
-docker compose ps          # all three should be running (api and web turn "healthy" after a minute)
+docker compose ps          # api / web / admin / caddy should be running (api and web turn "healthy" after a minute)
 docker compose logs -f caddy   # watch the certificates being issued; Ctrl+C to leave
 ```
 
 The first build takes several minutes. Then:
 
-- Site: `https://SITE_DOMAIN`
-- Admin: `https://API_DOMAIN/admin/` (the username and password from `.env`)
+- Site: `https://SITE_DOMAIN` (e.g. `https://stallofood.com`)
+- Staff admin panel: `https://ADMIN_DOMAIN` (e.g. `https://admin.stallofood.com`)
+- Django admin: `https://API_DOMAIN/admin/` (same username and password from `.env`)
 - API docs: `https://API_DOMAIN/api/docs/`
 
 On the very first start the menu and outlets are loaded once. After that, nothing overwrites your admin edits.
@@ -149,6 +157,7 @@ To restore: stop the API, copy the unzipped backup over `/data/db.sqlite3` in th
 ```bash
 cd ~/stallo/stallo-backend && git pull
 cd ~/stallo/stallo-frontend && git pull
+cd ~/stallo/stallo-admin-panel && git pull
 cd ~/stallo/stallo-backend/deploy && docker compose up -d --build
 ```
 
@@ -156,13 +165,14 @@ Database changes (migrations) are applied automatically when the API starts.
 
 ## 8. Moving to a real domain later
 
-Point the two A records at the Elastic IP, change `SITE_DOMAIN` and `API_DOMAIN` in `.env`, then run
-`docker compose up -d --build`. The storefront must be rebuilt because the API address is baked into it.
+Point the three A records at the Elastic IP, change `SITE_DOMAIN`, `API_DOMAIN` and `ADMIN_DOMAIN` in `.env`,
+then run `docker compose up -d --build`. The storefront and admin panel must be rebuilt because the API
+address is baked into them.
 
 ## Things to know
 
-- **Nobody is notified of new orders.** Staff must watch the admin **Orders** page (or call to confirm, as the site
-  tells customers). Email/SMS/WhatsApp alerts are a good next feature.
+- **Nobody is notified of new orders by SMS/email.** The staff panel at `ADMIN_DOMAIN` polls for pending orders and
+  can show desktop alerts; staff should still keep that tab open. Email/SMS/WhatsApp alerts are a good next feature.
 - **One server, one database.** Fine for a shop of this size. If you outgrow it, move to PostgreSQL (RDS) before
   running more than one server.
 - **Logs:** `docker compose logs -f api` (orders, errors) and `docker compose logs -f web`.

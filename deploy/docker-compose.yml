@@ -1,9 +1,10 @@
-# Stallo on one server: the storefront, the API, and Caddy (HTTPS, automatic certificates).
+# Stallo on one server: storefront, admin panel, API, and Caddy (HTTPS, automatic certificates).
 #
-# Expects the two repos side by side:
+# Expects the three repos side by side:
 #   stallo/
-#     stallo-backend/    <- this repo (this file lives in deploy/)
+#     stallo-backend/      <- this repo (this file lives in deploy/)
 #     stallo-frontend/
+#     stallo-admin-panel/
 #
 # Run from this folder:   docker compose up -d --build
 # Settings come from deploy/.env (copy .env.example). See DEPLOY.md.
@@ -17,8 +18,8 @@ services:
       DJANGO_DEBUG: "False"
       # localhost / 127.0.0.1 let the container's own health check in
       DJANGO_ALLOWED_HOSTS: ${API_DOMAIN:?Set API_DOMAIN in deploy/.env},localhost,127.0.0.1
-      CORS_ALLOWED_ORIGINS: https://${SITE_DOMAIN:?Set SITE_DOMAIN in deploy/.env}
-      CSRF_TRUSTED_ORIGINS: https://${API_DOMAIN}
+      CORS_ALLOWED_ORIGINS: https://${SITE_DOMAIN:?Set SITE_DOMAIN in deploy/.env},https://${ADMIN_DOMAIN:?Set ADMIN_DOMAIN in deploy/.env}
+      CSRF_TRUSTED_ORIGINS: https://${API_DOMAIN},https://${ADMIN_DOMAIN}
       # trust Caddy's forwarded headers (real visitor IP for rate limits, https, secure cookies)
       DJANGO_BEHIND_PROXY: "True"
       DJANGO_SUPERUSER_USERNAME: ${DJANGO_SUPERUSER_USERNAME:-}
@@ -49,6 +50,16 @@ services:
       - "3000"
     restart: unless-stopped
 
+  admin:
+    build:
+      context: ../../stallo-admin-panel
+      args:
+        NEXT_PUBLIC_API_URL: https://${API_DOMAIN}
+    image: stallo-admin
+    expose:
+      - "3001"
+    restart: unless-stopped
+
   caddy:
     image: caddy:2
     ports:
@@ -58,6 +69,7 @@ services:
     environment:
       SITE_DOMAIN: ${SITE_DOMAIN}
       API_DOMAIN: ${API_DOMAIN}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data      # the certificates: keep this volume
@@ -65,6 +77,7 @@ services:
     depends_on:
       - api
       - web
+      - admin
     restart: unless-stopped
 
 volumes:

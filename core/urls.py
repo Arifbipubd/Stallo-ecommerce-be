@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import admin_api, views
 
 urlpatterns = [
     path("health/", views.health, name="health"),
@@ -19,4 +19,18 @@ urlpatterns = [
     path("auth/password/", views.ChangePasswordView.as_view(), name="auth-password"),
     path("auth/addresses/", views.AddressListCreateView.as_view(), name="addresses"),
     path("auth/addresses/<int:pk>/", views.AddressDetailView.as_view(), name="address-detail"),
+    # Staff admin panel (Next.js)
+    path("admin/auth/login/", admin_api.StaffLoginView.as_view(), name="admin-login"),
+    path("admin/auth/me/", admin_api.StaffMeView.as_view(), name="admin-me"),
+    path("admin/auth/logout/", admin_api.StaffLogoutView.as_view(), name="admin-logout"),
+    path("admin/dashboard/", admin_api.AdminDashboardView.as_view(), name="admin-dashboard"),
+    path("admin/orders/", admin_api.AdminOrderListView.as_view(), name="admin-orders"),
+    path("admin/orders/<str:order_id>/", admin_api.AdminOrderDetailView.as_view(), name="admin-order-detail"),
+    path("admin/categories/", admin_api.AdminCategoryListView.as_view(), name="admin-categories"),
+    path("admin/menu/", admin_api.AdminMenuListView.as_view(), name="admin-menu"),
+    path("admin/menu/<slug:slug>/", admin_api.AdminMenuDetailView.as_view(), name="admin-menu-detail"),
+    path("admin/offers/", admin_api.AdminOfferListView.as_view(), name="admin-offers"),
+    path("admin/offers/<int:pk>/", admin_api.AdminOfferDetailView.as_view(), name="admin-offer-detail"),
+    path("admin/outlets/", admin_api.AdminOutletListView.as_view(), name="admin-outlets"),
+    path("admin/outlets/<slug:slug>/", admin_api.AdminOutletDetailView.as_view(), name="admin-outlet-detail"),
 ]

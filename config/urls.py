@@ -17,6 +17,7 @@ def index(request):
             'outlets': '/api/outlets/',
             'orders (POST)': '/api/orders/',
             'admin': '/admin/',
+            'staff panel API': '/api/admin/',
         },
     })
 

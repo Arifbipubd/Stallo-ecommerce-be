@@ -10,3 +10,8 @@
 	encode zstd gzip
 	reverse_proxy api:8000
 }
+
+{$ADMIN_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy admin:3001
+}
