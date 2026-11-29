@@ -207,6 +207,51 @@ class AdminOrderListView(generics.ListAPIView):
         return qs
 
 
+@extend_schema(tags=["Admin"])
+class AdminOrderAlertsView(APIView):
+    """
+    Lightweight pending-order feed for the admin notification bell.
+    Smaller payload than the full orders list — meant for frequent polling.
+    """
+
+    permission_classes = [IsStaff]
+
+    def get(self, request):
+        orders = (
+            Order.objects.filter(status=Order.Status.PENDING)
+            .prefetch_related("items__menu_item")
+            .order_by("-created_at")[:15]
+        )
+        results = []
+        for order in orders:
+            items = list(order.items.all())
+            image = None
+            for line in items:
+                menu = getattr(line, "menu_item", None)
+                if menu is not None and menu.image:
+                    url = menu.image.url
+                    image = request.build_absolute_uri(url) if url.startswith("/") else url
+                    break
+            if len(items) == 1:
+                item_label = items[0].name
+            elif items:
+                item_label = f"{items[0].name} +{len(items) - 1}"
+            else:
+                item_label = "Items"
+            results.append(
+                {
+                    "order_id": order.public_id,
+                    "customer_name": order.customer_name,
+                    "mode": order.mode,
+                    "total": order.total,
+                    "created_at": order.created_at,
+                    "item_label": item_label,
+                    "image": image,
+                }
+            )
+        return Response({"count": len(results), "results": results})
+
+
 @extend_schema(tags=["Admin"], request=AdminOrderStatusSerializer, responses={200: AdminOrderSerializer})
 class AdminOrderDetailView(APIView):
     permission_classes = [IsStaff]
