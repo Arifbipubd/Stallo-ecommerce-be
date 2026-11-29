@@ -14,6 +14,7 @@ from drf_spectacular.utils import extend_schema
 from rest_framework import generics, permissions, serializers, status
 from rest_framework.authtoken.models import Token
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
@@ -363,6 +364,7 @@ class AdminMenuItemWriteSerializer(serializers.ModelSerializer):
 @extend_schema(tags=["Admin"])
 class AdminMenuListView(generics.ListCreateAPIView):
     permission_classes = [IsStaff]
+    parser_classes = [JSONParser, MultiPartParser, FormParser]
     pagination_class = AdminPagination
     queryset = MenuItem.objects.select_related("category", "offer").all()
 
@@ -384,6 +386,7 @@ class AdminMenuListView(generics.ListCreateAPIView):
 @extend_schema(tags=["Admin"], request=AdminMenuItemWriteSerializer, responses={200: AdminMenuItemSerializer})
 class AdminMenuDetailView(APIView):
     permission_classes = [IsStaff]
+    parser_classes = [JSONParser, MultiPartParser, FormParser]
 
     def get_object(self, slug: str):
         return MenuItem.objects.select_related("category", "offer").filter(slug=slug).first()
