@@ -27,6 +27,7 @@ urlpatterns = [
     path("admin/orders/", admin_api.AdminOrderListView.as_view(), name="admin-orders"),
     path("admin/orders/<str:order_id>/", admin_api.AdminOrderDetailView.as_view(), name="admin-order-detail"),
     path("admin/categories/", admin_api.AdminCategoryListView.as_view(), name="admin-categories"),
+    path("admin/categories/<slug:slug>/", admin_api.AdminCategoryDetailView.as_view(), name="admin-category-detail"),
     path("admin/menu/", admin_api.AdminMenuListView.as_view(), name="admin-menu"),
     path("admin/menu/<slug:slug>/", admin_api.AdminMenuDetailView.as_view(), name="admin-menu-detail"),
     path("admin/offers/", admin_api.AdminOfferListView.as_view(), name="admin-offers"),

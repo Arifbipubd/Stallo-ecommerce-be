@@ -186,17 +186,17 @@ class AdminOrderStatusSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=Order.Status.choices)
 
 
-class AdminOrderPagination(PageNumberPagination):
+class AdminPagination(PageNumberPagination):
     page_size = 10
     page_size_query_param = "page_size"
-    max_page_size = 50
+    max_page_size = 100
 
 
 @extend_schema(tags=["Admin"])
 class AdminOrderListView(generics.ListAPIView):
     permission_classes = [IsStaff]
     serializer_class = AdminOrderSerializer
-    pagination_class = AdminOrderPagination
+    pagination_class = AdminPagination
 
     def get_queryset(self):
         qs = Order.objects.prefetch_related("items__menu_item").select_related("outlet")
@@ -242,15 +242,64 @@ class AdminCategorySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Category
-        fields = ["id", "name"]
+        fields = ["id", "name", "sort_order", "is_active"]
+
+
+class AdminCategoryWriteSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Category
+        fields = ["name", "sort_order", "is_active"]
 
 
 @extend_schema(tags=["Admin"])
-class AdminCategoryListView(generics.ListAPIView):
+class AdminCategoryListView(generics.ListCreateAPIView):
     permission_classes = [IsStaff]
-    serializer_class = AdminCategorySerializer
-    pagination_class = None
-    queryset = Category.objects.filter(is_active=True)
+    pagination_class = AdminPagination
+    queryset = Category.objects.all()
+
+    def get_serializer_class(self):
+        if self.request.method == "POST":
+            return AdminCategoryWriteSerializer
+        return AdminCategorySerializer
+
+    def get_queryset(self):
+        qs = Category.objects.all()
+        # Menu forms can request only active categories.
+        if self.request.query_params.get("active") == "1":
+            qs = qs.filter(is_active=True)
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        serializer = AdminCategoryWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        category = serializer.save()
+        return Response(AdminCategorySerializer(category).data, status=status.HTTP_201_CREATED)
+
+
+@extend_schema(tags=["Admin"], request=AdminCategoryWriteSerializer, responses={200: AdminCategorySerializer})
+class AdminCategoryDetailView(APIView):
+    permission_classes = [IsStaff]
+
+    def patch(self, request, slug: str):
+        category = Category.objects.filter(slug=slug).first()
+        if not category:
+            return Response({"detail": "Category not found."}, status=status.HTTP_404_NOT_FOUND)
+        serializer = AdminCategoryWriteSerializer(category, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(AdminCategorySerializer(category).data)
+
+    def delete(self, request, slug: str):
+        category = Category.objects.filter(slug=slug).first()
+        if not category:
+            return Response({"detail": "Category not found."}, status=status.HTTP_404_NOT_FOUND)
+        if category.items.exists():
+            return Response(
+                {"detail": "Remove or reassign menu items in this category first."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        category.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 # --- menu --------------------------------------------------------------------
@@ -314,7 +363,7 @@ class AdminMenuItemWriteSerializer(serializers.ModelSerializer):
 @extend_schema(tags=["Admin"])
 class AdminMenuListView(generics.ListCreateAPIView):
     permission_classes = [IsStaff]
-    pagination_class = None
+    pagination_class = AdminPagination
     queryset = MenuItem.objects.select_related("category", "offer").all()
 
     def get_serializer_class(self):
@@ -420,7 +469,7 @@ class AdminOfferCreateSerializer(serializers.Serializer):
 @extend_schema(tags=["Admin"])
 class AdminOfferListView(generics.ListCreateAPIView):
     permission_classes = [IsStaff]
-    pagination_class = None
+    pagination_class = AdminPagination
     queryset = TodaysOffer.objects.select_related("menu_item").all()
 
     def get_serializer_class(self):
@@ -479,7 +528,7 @@ class AdminOutletWriteSerializer(serializers.ModelSerializer):
 @extend_schema(tags=["Admin"])
 class AdminOutletListView(generics.ListCreateAPIView):
     permission_classes = [IsStaff]
-    pagination_class = None
+    pagination_class = AdminPagination
     queryset = Outlet.objects.all()
 
     def get_serializer_class(self):
