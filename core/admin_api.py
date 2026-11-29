@@ -161,15 +161,24 @@ class AdminOrderSerializer(serializers.ModelSerializer):
         return obj.outlet.name if obj.outlet_id else None
 
     def get_items(self, obj):
-        return [
-            {
-                "name": i.name,
-                "quantity": i.quantity,
-                "unit_price": i.unit_price,
-                "line_total": i.line_total,
-            }
-            for i in obj.items.all()
-        ]
+        request = self.context.get("request")
+        rows = []
+        for i in obj.items.all():
+            image = None
+            menu = getattr(i, "menu_item", None)
+            if menu is not None and menu.image:
+                url = menu.image.url
+                image = request.build_absolute_uri(url) if request and url.startswith("/") else url
+            rows.append(
+                {
+                    "name": i.name,
+                    "quantity": i.quantity,
+                    "unit_price": i.unit_price,
+                    "line_total": i.line_total,
+                    "image": image,
+                }
+            )
+        return rows
 
 
 class AdminOrderStatusSerializer(serializers.Serializer):
@@ -183,7 +192,7 @@ class AdminOrderListView(generics.ListAPIView):
     pagination_class = None
 
     def get_queryset(self):
-        qs = Order.objects.prefetch_related("items").select_related("outlet")
+        qs = Order.objects.prefetch_related("items__menu_item").select_related("outlet")
         status_filter = self.request.query_params.get("status")
         if status_filter:
             qs = qs.filter(status=status_filter)
@@ -196,7 +205,7 @@ class AdminOrderDetailView(APIView):
 
     def get_object(self, order_id: str):
         return (
-            Order.objects.prefetch_related("items")
+            Order.objects.prefetch_related("items__menu_item")
             .select_related("outlet")
             .filter(public_id=order_id)
             .first()
@@ -206,7 +215,7 @@ class AdminOrderDetailView(APIView):
         order = self.get_object(order_id)
         if not order:
             return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(AdminOrderSerializer(order).data)
+        return Response(AdminOrderSerializer(order, context={"request": request}).data)
 
     def patch(self, request, order_id: str):
         order = self.get_object(order_id)
@@ -216,7 +225,7 @@ class AdminOrderDetailView(APIView):
         serializer.is_valid(raise_exception=True)
         order.status = serializer.validated_data["status"]
         order.save(update_fields=["status", "updated_at"])
-        return Response(AdminOrderSerializer(order).data)
+        return Response(AdminOrderSerializer(order, context={"request": request}).data)
 
 
 # --- categories --------------------------------------------------------------
