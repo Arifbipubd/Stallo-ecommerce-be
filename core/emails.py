@@ -120,18 +120,30 @@ def _send(subject: str, text: str, html: str, to: list[str]) -> None:
 
 
 def send_order_emails(order: Order) -> None:
-    """Email the customer and the company. Failures are logged; they never fail the order."""
+    """Email the customer and the company. Failures are logged; they never fail the order.
+
+    Each recipient is sent independently so a sandbox reject on the customer
+    address does not block the company notify mail.
+    """
     try:
         order = Order.objects.prefetch_related("items").select_related("outlet").get(pk=order.pk)
-        company = (getattr(settings, "ORDERS_NOTIFY_EMAIL", "") or "").strip()
-        customer = (order.email or "").strip()
+    except Exception:
+        logger.exception("Failed to load order for emails %s", getattr(order, "public_id", order.pk))
+        return
 
-        if customer:
+    company = (getattr(settings, "ORDERS_NOTIFY_EMAIL", "") or "").strip()
+    customer = (order.email or "").strip()
+
+    if customer:
+        try:
             text, html = _customer_bodies(order)
             _send(f"Stallo order {order.public_id} confirmed", text, html, [customer])
+        except Exception:
+            logger.exception("Failed to send customer email for %s to %s", order.public_id, customer)
 
-        if company:
+    if company:
+        try:
             text, html = _company_bodies(order)
             _send(f"New Stallo order {order.public_id}", text, html, [company])
-    except Exception:
-        logger.exception("Failed to send order emails for %s", getattr(order, "public_id", order.pk))
+        except Exception:
+            logger.exception("Failed to send company email for %s to %s", order.public_id, company)
