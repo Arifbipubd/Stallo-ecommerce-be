@@ -541,6 +541,9 @@ class AdminMenuListView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         qs = MenuItem.objects.select_related("category", "offer").all()
+        category = (self.request.query_params.get("category") or "").strip()
+        if category:
+            qs = qs.filter(category__slug=category)
         return _admin_search(qs, self.request, ["name", "blurb", "slug", "category__name"])
 
     def create(self, request, *args, **kwargs):
