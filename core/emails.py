@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import logging
 
 from django.conf import settings
@@ -12,9 +13,21 @@ from .models import Order
 
 logger = logging.getLogger(__name__)
 
+# Stallo brand colors (match storefront / admin)
+_INK = "#17110d"
+_MUTED = "#5f5045"
+_FLAME = "#f05d23"
+_CREAM = "#fff5ea"
+_PAPER = "#fffcf7"
+_LINE = "#ecd9c4"
+
 
 def _money(n: int) -> str:
     return f"৳ {n:,}"
+
+
+def _esc(s: str) -> str:
+    return html.escape(s or "", quote=True)
 
 
 def _lines_text(order: Order) -> str:
@@ -28,8 +41,12 @@ def _lines_html(order: Order) -> str:
     rows = []
     for item in order.items.all():
         rows.append(
-            f"<tr><td style='padding:6px 0'>{item.quantity} × {item.name}</td>"
-            f"<td style='padding:6px 0;text-align:right'>{_money(item.line_total)}</td></tr>"
+            "<tr>"
+            f"<td style='padding:12px 0;border-bottom:1px solid {_LINE};color:{_INK};font-size:15px'>"
+            f"{item.quantity} × {_esc(item.name)}</td>"
+            f"<td style='padding:12px 0;border-bottom:1px solid {_LINE};text-align:right;"
+            f"color:{_INK};font-size:15px;white-space:nowrap'>{_money(item.line_total)}</td>"
+            "</tr>"
         )
     return "".join(rows)
 
@@ -47,62 +64,136 @@ def _fulfillment(order: Order) -> str:
     return f"Takeaway from {outlet} — as soon as possible"
 
 
+def _shell(title: str, body_html: str, footer: str) -> str:
+    site = _esc(getattr(settings, "SITE_PUBLIC_URL", "https://stallofood.com"))
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:{_CREAM};color:{_INK}">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:{_CREAM};padding:24px 12px">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background:{_PAPER};border:1px solid {_LINE};border-radius:16px;overflow:hidden">
+          <tr>
+            <td style="background:{_INK};padding:20px 24px">
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:13px;letter-spacing:0.14em;text-transform:uppercase;color:#ffffff;opacity:0.7">Stallo Fried Chicken</p>
+              <h1 style="margin:8px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:24px;line-height:1.25;font-weight:700;color:#ffffff">{_esc(title)}</h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:24px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:{_INK}">
+              {body_html}
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:16px 24px 22px;border-top:1px solid {_LINE};font-family:Arial,Helvetica,sans-serif;font-size:13px;color:{_MUTED}">
+              {_esc(footer)}<br/>
+              <a href="{site}" style="color:{_FLAME};text-decoration:none">{site}</a>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
+
+
+def _totals_html(order: Order) -> str:
+    return f"""
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:8px">
+      <tr>
+        <td style="padding:6px 0;color:{_MUTED};font-size:14px">Items subtotal</td>
+        <td style="padding:6px 0;text-align:right;color:{_MUTED};font-size:14px">{_money(order.subtotal)}</td>
+      </tr>
+      <tr>
+        <td style="padding:6px 0;color:{_MUTED};font-size:14px">Delivery fee</td>
+        <td style="padding:6px 0;text-align:right;color:{_MUTED};font-size:14px">{_money(order.delivery_fee)}</td>
+      </tr>
+      <tr>
+        <td style="padding:12px 0 0;border-top:1px solid {_LINE};font-size:17px;font-weight:700;color:{_INK}">Total</td>
+        <td style="padding:12px 0 0;border-top:1px solid {_LINE};text-align:right;font-size:17px;font-weight:700;color:{_INK}">{_money(order.total)}</td>
+      </tr>
+    </table>
+    """
+
+
 def _customer_bodies(order: Order) -> tuple[str, str]:
+    first = (order.customer_name or "there").split()[0]
     fulfill = _fulfillment(order)
     text = (
-        f"Hi {order.customer_name.split()[0]},\n\n"
+        f"Hi {first},\n\n"
         f"Thanks for ordering from Stallo Fried Chicken.\n\n"
         f"Order {order.public_id}\n"
         f"{fulfill}\n"
         f"Payment: Cash on delivery\n\n"
         f"Items:\n{_lines_text(order)}\n\n"
-        f"Subtotal: {_money(order.subtotal)}\n"
-        f"Delivery: {_money(order.delivery_fee)}\n"
+        f"Items subtotal: {_money(order.subtotal)}\n"
+        f"Delivery fee: {_money(order.delivery_fee)}\n"
         f"Total: {_money(order.total)}\n\n"
         f"We'll call {order.phone} shortly to confirm.\n\n"
         f"— Stallo Fried Chicken\n"
         f"{settings.SITE_PUBLIC_URL}\n"
     )
-    html = f"""
-    <div style="font-family:system-ui,sans-serif;max-width:560px;margin:0 auto;color:#17110d">
-      <h1 style="font-size:22px;margin:0 0 12px">Order placed, {order.customer_name.split()[0]}!</h1>
-      <p style="margin:0 0 16px;color:#5f5045">Thanks for choosing Stallo Fried Chicken.</p>
-      <p style="margin:0 0 8px"><strong>Order</strong> {order.public_id}</p>
-      <p style="margin:0 0 16px;color:#5f5045">{fulfill}<br/>Payment: Cash on delivery</p>
-      <table style="width:100%;border-collapse:collapse;margin:0 0 16px">{_lines_html(order)}</table>
-      <p style="margin:0 0 4px">Subtotal: {_money(order.subtotal)}</p>
-      <p style="margin:0 0 4px">Delivery: {_money(order.delivery_fee)}</p>
-      <p style="margin:0 0 16px;font-size:18px"><strong>Total: {_money(order.total)}</strong></p>
-      <p style="margin:0;color:#5f5045">We'll call {order.phone} shortly to confirm.</p>
-    </div>
+    body = f"""
+      <p style="margin:0 0 16px;color:{_MUTED}">Thanks for choosing Stallo Fried Chicken.</p>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:{_CREAM};border-radius:12px;margin:0 0 20px">
+        <tr>
+          <td style="padding:14px 16px">
+            <p style="margin:0 0 4px;font-size:12px;color:{_MUTED};text-transform:uppercase;letter-spacing:0.08em">Order</p>
+            <p style="margin:0;font-size:18px;font-weight:700;color:{_INK}">{_esc(order.public_id)}</p>
+            <p style="margin:10px 0 0;color:{_MUTED}">{_esc(fulfill)}</p>
+            <p style="margin:4px 0 0;color:{_MUTED}">Payment: Cash on delivery</p>
+          </td>
+        </tr>
+      </table>
+      <p style="margin:0 0 8px;font-size:12px;color:{_MUTED};text-transform:uppercase;letter-spacing:0.08em">Items</p>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0">{_lines_html(order)}</table>
+      {_totals_html(order)}
+      <p style="margin:20px 0 0;padding:14px 16px;background:{_CREAM};border-radius:12px;color:{_MUTED}">
+        We'll call <strong style="color:{_INK}">{_esc(order.phone)}</strong> shortly to confirm.
+      </p>
     """
+    html = _shell(f"Order placed, {_esc(first)}!", body, "Stallo Fried Chicken")
     return text, html
 
 
 def _company_bodies(order: Order) -> tuple[str, str]:
     fulfill = _fulfillment(order)
+    email = (order.email or "").strip() or "Not provided"
     text = (
-        f"New Stallo order {order.public_id}\n\n"
+        f"Stallo New Order {order.public_id}\n\n"
         f"Customer: {order.customer_name}\n"
         f"Phone: {order.phone}\n"
-        f"Email: {(order.email or '').strip() or 'Not provided'}\n"
+        f"Email: {email}\n"
         f"Mode: {order.get_mode_display()}\n"
         f"{fulfill}\n"
         f"Notes: {order.notes or '—'}\n\n"
         f"Items:\n{_lines_text(order)}\n\n"
+        f"Items subtotal: {_money(order.subtotal)}\n"
+        f"Delivery fee: {_money(order.delivery_fee)}\n"
         f"Total: {_money(order.total)} (COD)\n"
     )
-    html = f"""
-    <div style="font-family:system-ui,sans-serif;max-width:560px;margin:0 auto;color:#17110d">
-      <h1 style="font-size:22px;margin:0 0 12px">New order {order.public_id}</h1>
-      <p style="margin:0 0 8px"><strong>{order.customer_name}</strong> · {order.phone}</p>
-      <p style="margin:0 0 8px">Email: {(order.email or "").strip() or "Not provided"}</p>
-      <p style="margin:0 0 16px;color:#5f5045">{order.get_mode_display()} · {fulfill}</p>
-      <p style="margin:0 0 16px">Notes: {order.notes or "—"}</p>
-      <table style="width:100%;border-collapse:collapse;margin:0 0 16px">{_lines_html(order)}</table>
-      <p style="margin:0;font-size:18px"><strong>Total {_money(order.total)}</strong> · COD</p>
-    </div>
+    body = f"""
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:{_CREAM};border-radius:12px;margin:0 0 20px">
+        <tr>
+          <td style="padding:14px 16px">
+            <p style="margin:0 0 4px;font-size:12px;color:{_MUTED};text-transform:uppercase;letter-spacing:0.08em">Order</p>
+            <p style="margin:0;font-size:18px;font-weight:700;color:{_INK}">{_esc(order.public_id)}</p>
+            <p style="margin:12px 0 0;font-size:16px;font-weight:700;color:{_INK}">{_esc(order.customer_name)}</p>
+            <p style="margin:4px 0 0;color:{_MUTED}">{_esc(order.phone)}</p>
+            <p style="margin:4px 0 0;color:{_MUTED}">Email: {_esc(email)}</p>
+            <p style="margin:10px 0 0;color:{_MUTED}">{_esc(order.get_mode_display())} · {_esc(fulfill)}</p>
+            <p style="margin:4px 0 0;color:{_MUTED}">Notes: {_esc(order.notes or "—")}</p>
+          </td>
+        </tr>
+      </table>
+      <p style="margin:0 0 8px;font-size:12px;color:{_MUTED};text-transform:uppercase;letter-spacing:0.08em">Items</p>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0">{_lines_html(order)}</table>
+      {_totals_html(order)}
+      <p style="margin:16px 0 0;font-size:13px;color:{_MUTED}">Payment: Cash on delivery (COD)</p>
     """
+    html = _shell("Stallo New Order", body, "Kitchen notify · Stallo Fried Chicken")
     return text, html
 
 
@@ -137,13 +228,13 @@ def send_order_emails(order: Order) -> None:
     if customer:
         try:
             text, html = _customer_bodies(order)
-            _send(f"Stallo order {order.public_id} confirmed", text, html, [customer])
+            _send(f"Stallo Order Confirmed · {order.public_id}", text, html, [customer])
         except Exception:
             logger.exception("Failed to send customer email for %s to %s", order.public_id, customer)
 
     if company:
         try:
             text, html = _company_bodies(order)
-            _send(f"New Stallo order {order.public_id}", text, html, [company])
+            _send(f"Stallo New Order · {order.public_id}", text, html, [company])
         except Exception:
             logger.exception("Failed to send company email for %s to %s", order.public_id, company)
