@@ -203,6 +203,14 @@ class OrderCreateSerializer(serializers.Serializer):
             )
             for l in lines
         )
+        from .models import log_order_activity
+
+        log_order_activity(
+            order,
+            to_status=order.status,
+            message="Order placed",
+            actor=order.customer_name,
+        )
         return order
 
 

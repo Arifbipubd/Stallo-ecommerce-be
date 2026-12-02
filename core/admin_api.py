@@ -20,7 +20,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from .models import Category, MenuItem, Order, OrderItem, Outlet, TodaysOffer, make_unique_slug
+from .models import Category, MenuItem, Order, OrderItem, Outlet, TodaysOffer, log_order_activity, make_unique_slug
 
 
 class IsStaff(permissions.IsAdminUser):
@@ -206,6 +206,7 @@ class AdminOrderSerializer(serializers.ModelSerializer):
     order_id = serializers.CharField(source="public_id", read_only=True)
     outlet = serializers.SerializerMethodField()
     items = serializers.SerializerMethodField()
+    activity = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
@@ -226,6 +227,7 @@ class AdminOrderSerializer(serializers.ModelSerializer):
             "delivery_fee",
             "total",
             "items",
+            "activity",
             "created_at",
             "updated_at",
         ]
@@ -254,6 +256,21 @@ class AdminOrderSerializer(serializers.ModelSerializer):
             )
         return rows
 
+    def get_activity(self, obj):
+        rows = []
+        for event in obj.activities.all():
+            rows.append(
+                {
+                    "id": event.pk,
+                    "from_status": event.from_status,
+                    "to_status": event.to_status,
+                    "message": event.message,
+                    "actor": event.actor,
+                    "created_at": event.created_at,
+                }
+            )
+        return rows
+
 
 class AdminOrderStatusSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=Order.Status.choices)
@@ -272,7 +289,7 @@ class AdminOrderListView(generics.ListAPIView):
     pagination_class = AdminPagination
 
     def get_queryset(self):
-        qs = Order.objects.prefetch_related("items__menu_item").select_related("outlet")
+        qs = Order.objects.prefetch_related("items__menu_item", "activities").select_related("outlet")
         status_filter = self.request.query_params.get("status")
         if status_filter:
             qs = qs.filter(status=status_filter)
@@ -330,7 +347,7 @@ class AdminOrderDetailView(APIView):
 
     def get_object(self, order_id: str):
         return (
-            Order.objects.prefetch_related("items__menu_item")
+            Order.objects.prefetch_related("items__menu_item", "activities")
             .select_related("outlet")
             .filter(public_id=order_id)
             .first()
@@ -348,8 +365,21 @@ class AdminOrderDetailView(APIView):
             return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
         serializer = AdminOrderStatusSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        order.status = serializer.validated_data["status"]
-        order.save(update_fields=["status", "updated_at"])
+        new_status = serializer.validated_data["status"]
+        old_status = order.status
+        if new_status != old_status:
+            order.status = new_status
+            order.save(update_fields=["status", "updated_at"])
+            actor = (request.user.get_username() if request.user.is_authenticated else "") or "staff"
+            label = dict(Order.Status.choices).get(new_status, new_status)
+            log_order_activity(
+                order,
+                from_status=old_status,
+                to_status=new_status,
+                message=f"Status changed to {label}",
+                actor=actor,
+            )
+            order = self.get_object(order_id)
         return Response(AdminOrderSerializer(order, context={"request": request}).data)
 
 

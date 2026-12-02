@@ -295,3 +295,37 @@ class OrderItem(models.Model):
 
     def __str__(self):
         return f"{self.quantity} × {self.name}"
+
+
+class OrderActivity(models.Model):
+    """Status / lifecycle events for an order (kitchen activity log)."""
+
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="activities")
+    from_status = models.CharField(max_length=20, blank=True, default="")
+    to_status = models.CharField(max_length=20)
+    message = models.CharField(max_length=240)
+    actor = models.CharField(max_length=120, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self):
+        return f"{self.order.public_id}: {self.message}"
+
+
+def log_order_activity(
+    order: Order,
+    *,
+    to_status: str,
+    message: str,
+    from_status: str = "",
+    actor: str = "",
+) -> OrderActivity:
+    return OrderActivity.objects.create(
+        order=order,
+        from_status=from_status or "",
+        to_status=to_status,
+        message=message,
+        actor=(actor or "").strip()[:120],
+    )

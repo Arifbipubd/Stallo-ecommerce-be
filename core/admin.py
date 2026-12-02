@@ -3,7 +3,7 @@ from django.utils.html import format_html
 
 from django.db.models import Count
 
-from .models import AddOn, Address, Category, Customer, MenuItem, Order, OrderItem, Outlet, TodaysOffer
+from .models import AddOn, Address, Category, Customer, MenuItem, Order, OrderActivity, OrderItem, Outlet, TodaysOffer
 
 
 @admin.register(Category)
@@ -149,13 +149,24 @@ class OrderItemInline(admin.TabularInline):
         return False
 
 
+class OrderActivityInline(admin.TabularInline):
+    model = OrderActivity
+    extra = 0
+    can_delete = False
+    readonly_fields = ("created_at", "from_status", "to_status", "message", "actor")
+    fields = readonly_fields
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(Order)
 class OrderAdmin(admin.ModelAdmin):
     list_display = ("public_id", "customer_name", "phone", "email", "account", "mode", "pickup_time", "total", "payment_method", "status", "created_at")
     list_filter = ("status", "mode", "payment_method", "created_at")
     search_fields = ("public_id", "customer_name", "phone", "email")
     date_hierarchy = "created_at"
-    inlines = [OrderItemInline]
+    inlines = [OrderItemInline, OrderActivityInline]
     readonly_fields = ("public_id", "customer", "mode", "payment_method", "subtotal", "delivery_fee", "total", "created_at", "updated_at")
     actions = ["mark_confirmed", "mark_preparing", "mark_out_for_delivery", "mark_completed", "mark_cancelled"]
 
@@ -164,8 +175,26 @@ class OrderAdmin(admin.ModelAdmin):
         return obj.customer_id is not None
 
     def _set(self, request, queryset, status):
-        updated = queryset.update(status=status)
-        self.message_user(request, f"{updated} order(s) updated.")
+        from .models import log_order_activity
+
+        count = 0
+        actor = request.user.get_username()
+        label = dict(Order.Status.choices).get(status, status)
+        for order in queryset:
+            old = order.status
+            if old == status:
+                continue
+            order.status = status
+            order.save(update_fields=["status", "updated_at"])
+            log_order_activity(
+                order,
+                from_status=old,
+                to_status=status,
+                message=f"Status changed to {label}",
+                actor=actor,
+            )
+            count += 1
+        self.message_user(request, f"{count} order(s) updated.")
 
     @admin.action(description="Mark as confirmed")
     def mark_confirmed(self, request, queryset):
