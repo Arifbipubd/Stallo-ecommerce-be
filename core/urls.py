@@ -33,6 +33,8 @@ urlpatterns = [
     path("admin/menu/<slug:slug>/", admin_api.AdminMenuDetailView.as_view(), name="admin-menu-detail"),
     path("admin/offers/", admin_api.AdminOfferListView.as_view(), name="admin-offers"),
     path("admin/offers/<int:pk>/", admin_api.AdminOfferDetailView.as_view(), name="admin-offer-detail"),
+    path("admin/addons/", admin_api.AdminAddOnListView.as_view(), name="admin-addons"),
+    path("admin/addons/<int:pk>/", admin_api.AdminAddOnDetailView.as_view(), name="admin-addon-detail"),
     path("admin/outlets/", admin_api.AdminOutletListView.as_view(), name="admin-outlets"),
     path("admin/outlets/<slug:slug>/", admin_api.AdminOutletDetailView.as_view(), name="admin-outlet-detail"),
 ]

@@ -20,7 +20,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from .models import Category, MenuItem, Order, OrderItem, Outlet, TodaysOffer, log_order_activity, make_unique_slug
+from .models import AddOn, Category, MenuItem, Order, OrderItem, Outlet, TodaysOffer, log_order_activity, make_unique_slug
 
 
 class IsStaff(permissions.IsAdminUser):
@@ -732,6 +732,105 @@ class AdminOfferDetailView(APIView):
         if not offer:
             return Response({"detail": "Offer not found."}, status=status.HTTP_404_NOT_FOUND)
         offer.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# --- add-ons -----------------------------------------------------------------
+
+class AdminAddOnSerializer(serializers.ModelSerializer):
+    menu_item_id = serializers.CharField(source="menu_item.slug", read_only=True)
+    menu_item_name = serializers.CharField(source="menu_item.name", read_only=True)
+    menu_item_available = serializers.BooleanField(source="menu_item.is_available", read_only=True)
+    regular_price = serializers.IntegerField(source="menu_item.price", read_only=True)
+    category_name = serializers.CharField(source="menu_item.category.name", read_only=True)
+
+    class Meta:
+        model = AddOn
+        fields = [
+            "id",
+            "menu_item_id",
+            "menu_item_name",
+            "menu_item_available",
+            "category_name",
+            "regular_price",
+            "sort_order",
+            "is_active",
+        ]
+        read_only_fields = [
+            "id",
+            "menu_item_id",
+            "menu_item_name",
+            "menu_item_available",
+            "category_name",
+            "regular_price",
+        ]
+
+
+class AdminAddOnCreateSerializer(serializers.Serializer):
+    menu_item_id = serializers.CharField()
+    sort_order = serializers.IntegerField(required=False, default=0)
+    is_active = serializers.BooleanField(required=False, default=True)
+
+    def validate_menu_item_id(self, value):
+        item = MenuItem.objects.filter(slug=value).first()
+        if not item:
+            raise serializers.ValidationError("Menu item not found.")
+        if AddOn.objects.filter(menu_item=item).exists():
+            raise serializers.ValidationError("That item is already an add-on.")
+        return value
+
+    def validate(self, attrs):
+        attrs["menu_item"] = MenuItem.objects.get(slug=attrs["menu_item_id"])
+        return attrs
+
+    def create(self, validated_data):
+        return AddOn.objects.create(
+            menu_item=validated_data["menu_item"],
+            sort_order=validated_data.get("sort_order", 0),
+            is_active=validated_data.get("is_active", True),
+        )
+
+
+@extend_schema(tags=["Admin"])
+class AdminAddOnListView(generics.ListCreateAPIView):
+    permission_classes = [IsStaff]
+    pagination_class = AdminPagination
+    queryset = AddOn.objects.select_related("menu_item", "menu_item__category").all()
+
+    def get_serializer_class(self):
+        if self.request.method == "POST":
+            return AdminAddOnCreateSerializer
+        return AdminAddOnSerializer
+
+    def get_queryset(self):
+        qs = AddOn.objects.select_related("menu_item", "menu_item__category").all()
+        return _admin_search(qs, self.request, ["menu_item__name", "menu_item__slug", "menu_item__category__name"])
+
+    def create(self, request, *args, **kwargs):
+        serializer = AdminAddOnCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        addon = serializer.save()
+        return Response(AdminAddOnSerializer(addon).data, status=status.HTTP_201_CREATED)
+
+
+@extend_schema(tags=["Admin"], request=AdminAddOnSerializer, responses={200: AdminAddOnSerializer})
+class AdminAddOnDetailView(APIView):
+    permission_classes = [IsStaff]
+
+    def patch(self, request, pk: int):
+        addon = AddOn.objects.select_related("menu_item", "menu_item__category").filter(pk=pk).first()
+        if not addon:
+            return Response({"detail": "Add-on not found."}, status=status.HTTP_404_NOT_FOUND)
+        serializer = AdminAddOnSerializer(addon, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(AdminAddOnSerializer(addon).data)
+
+    def delete(self, request, pk: int):
+        addon = AddOn.objects.filter(pk=pk).first()
+        if not addon:
+            return Response({"detail": "Add-on not found."}, status=status.HTTP_404_NOT_FOUND)
+        addon.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
