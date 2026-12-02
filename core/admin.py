@@ -151,9 +151,9 @@ class OrderItemInline(admin.TabularInline):
 
 @admin.register(Order)
 class OrderAdmin(admin.ModelAdmin):
-    list_display = ("public_id", "customer_name", "phone", "account", "mode", "pickup_time", "total", "payment_method", "status", "created_at")
+    list_display = ("public_id", "customer_name", "phone", "email", "account", "mode", "pickup_time", "total", "payment_method", "status", "created_at")
     list_filter = ("status", "mode", "payment_method", "created_at")
-    search_fields = ("public_id", "customer_name", "phone")
+    search_fields = ("public_id", "customer_name", "phone", "email")
     date_hierarchy = "created_at"
     inlines = [OrderItemInline]
     readonly_fields = ("public_id", "customer", "mode", "payment_method", "subtotal", "delivery_fee", "total", "created_at", "updated_at")

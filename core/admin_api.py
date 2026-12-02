@@ -8,7 +8,8 @@ Auth: Django staff users log in with username + password and get a DRF token
 from __future__ import annotations
 
 from django.contrib.auth import authenticate
-from django.db.models import Sum
+from django.db.models import Count, Sum
+from django.db.models.functions import TruncDate
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework import generics, permissions, serializers, status
@@ -19,7 +20,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from .models import Category, MenuItem, Order, Outlet, TodaysOffer, make_unique_slug
+from .models import Category, MenuItem, Order, OrderItem, Outlet, TodaysOffer, make_unique_slug
 
 
 class IsStaff(permissions.IsAdminUser):
@@ -100,24 +101,94 @@ class StaffLogoutView(APIView):
 
 @extend_schema(tags=["Admin"])
 class AdminDashboardView(APIView):
+    """Kitchen ops snapshot: what needs action now, and how today is going."""
+
     permission_classes = [IsStaff]
 
     def get(self, request):
+        from collections import defaultdict
+        from datetime import timedelta
+
         today = timezone.localdate()
+        week_ago = today - timedelta(days=6)
         orders = Order.objects.all()
-        today_orders = orders.filter(created_at__date=today)
-        pending = orders.filter(status=Order.Status.PENDING).count()
+        # Placed today (Dhaka calendar day).
+        today_qs = orders.filter(created_at__date=today)
+        # Completed today — staff often finish yesterday's tickets today; that is today's revenue.
+        completed_today_qs = orders.filter(status=Order.Status.COMPLETED, updated_at__date=today)
+        active_qs = orders.exclude(status__in=[Order.Status.COMPLETED, Order.Status.CANCELLED])
+
+        status_counts = {
+            row["status"]: row["c"] for row in active_qs.values("status").annotate(c=Count("id"))
+        }
+        today_by_status = {
+            row["status"]: row["c"] for row in today_qs.values("status").annotate(c=Count("id"))
+        }
+        today_by_mode = {
+            row["mode"]: row["c"]
+            for row in today_qs.exclude(status=Order.Status.CANCELLED).values("mode").annotate(c=Count("id"))
+        }
+
+        revenue_today = completed_today_qs.aggregate(s=Sum("total"))["s"] or 0
+        completed_today = completed_today_qs.count()
+        avg_ticket = int(round(revenue_today / completed_today)) if completed_today else 0
+
+        daily_rows = (
+            orders.filter(created_at__date__gte=week_ago)
+            .exclude(status=Order.Status.CANCELLED)
+            .annotate(day=TruncDate("created_at"))
+            .values("day")
+            .annotate(orders=Count("id"), revenue=Sum("total"))
+            .order_by("day")
+        )
+        by_day = {row["day"]: row for row in daily_rows}
+        trend = []
+        for i in range(6, -1, -1):
+            day = today - timedelta(days=i)
+            row = by_day.get(day)
+            trend.append(
+                {
+                    "date": day.isoformat(),
+                    "label": day.strftime("%a"),
+                    "orders": row["orders"] if row else 0,
+                    "revenue": int(row["revenue"] or 0) if row else 0,
+                }
+            )
+
+        seller_qty: dict[str, int] = defaultdict(int)
+        seller_rev: dict[str, int] = defaultdict(int)
+        for line in OrderItem.objects.filter(
+            order__status=Order.Status.COMPLETED,
+            order__updated_at__date=today,
+        ).values("name", "unit_price", "quantity"):
+            seller_qty[line["name"]] += line["quantity"]
+            seller_rev[line["name"]] += line["unit_price"] * line["quantity"]
+        top_sellers = [
+            {"name": name, "qty": seller_qty[name], "revenue": seller_rev[name]}
+            for name in sorted(seller_qty, key=lambda n: seller_qty[n], reverse=True)[:5]
+        ]
+
         return Response(
             {
-                "orders_today": today_orders.count(),
-                "revenue_today": today_orders.exclude(status=Order.Status.CANCELLED).aggregate(
-                    s=Sum("total")
-                )["s"]
-                or 0,
-                "pending_orders": pending,
+                "orders_today": today_qs.count(),
+                "revenue_today": revenue_today,
+                "avg_ticket_today": avg_ticket,
+                "pending_orders": status_counts.get(Order.Status.PENDING, 0),
+                "confirmed_orders": status_counts.get(Order.Status.CONFIRMED, 0),
+                "preparing_orders": status_counts.get(Order.Status.PREPARING, 0),
+                "out_for_delivery": status_counts.get(Order.Status.OUT_FOR_DELIVERY, 0),
+                "completed_today": completed_today,
+                "cancelled_today": today_by_status.get(Order.Status.CANCELLED, 0),
+                "placed_completed_today": today_by_status.get(Order.Status.COMPLETED, 0),
+                "delivery_today": today_by_mode.get(Order.Mode.DELIVERY, 0),
+                "takeaway_today": today_by_mode.get(Order.Mode.TAKEAWAY, 0),
                 "menu_items": MenuItem.objects.count(),
                 "available_items": MenuItem.objects.filter(is_available=True).count(),
+                "inactive_items": MenuItem.objects.filter(is_available=False).count(),
+                "active_offers": TodaysOffer.objects.filter(is_active=True).count(),
                 "outlets": Outlet.objects.filter(is_active=True).count(),
+                "trend": trend,
+                "top_sellers": top_sellers,
             }
         )
 
@@ -145,6 +216,7 @@ class AdminOrderSerializer(serializers.ModelSerializer):
             "payment_method",
             "customer_name",
             "phone",
+            "email",
             "address",
             "landmark",
             "outlet",

@@ -112,6 +112,34 @@ Leave `AWS_STORAGE_BUCKET_NAME` empty and pictures are saved on the server's dis
 trial but is lost if the server is rebuilt. Uploads are resized (longest side 1200 px, WebP) before they are stored, so
 a phone photo becomes about 100 KB. Replacing or deleting a picture, or deleting the product, removes the old file.
 
+### Order emails (Amazon SES)
+
+Uses the same EC2 IAM role as S3 (boto3). Add these actions to the role:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": ["ses:SendEmail", "ses:SendRawEmail"],
+  "Resource": "*"
+}
+```
+
+In SES (same region):
+
+1. Verify your **From** address or domain (e.g. `noreply@stallofood.com`).
+2. While in the SES sandbox, also verify every test recipient (or request production access).
+3. In `.env`:
+
+```bash
+USE_SES=true
+AWS_SES_REGION_NAME=ap-southeast-1
+DEFAULT_FROM_EMAIL=Stallo <info.stallofc@gmail.com>
+ORDERS_NOTIFY_EMAIL=info.stallofc@gmail.com
+SITE_PUBLIC_URL=https://stallofood.com
+```
+
+Each checkout then emails the customer and `ORDERS_NOTIFY_EMAIL`.
+
 ## 5. Start it
 
 ```bash

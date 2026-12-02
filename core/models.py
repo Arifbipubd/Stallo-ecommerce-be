@@ -248,6 +248,7 @@ class Order(models.Model):
     customer = models.ForeignKey(Customer, null=True, blank=True, on_delete=models.SET_NULL, related_name="orders")
     customer_name = models.CharField(max_length=120)
     phone = models.CharField(max_length=20)
+    email = models.EmailField(blank=True, default="", help_text="Customer email for the order confirmation.")
     address = models.TextField(blank=True)
     landmark = models.CharField(max_length=200, blank=True)
     outlet = models.ForeignKey(Outlet, null=True, blank=True, on_delete=models.SET_NULL, related_name="orders")

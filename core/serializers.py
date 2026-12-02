@@ -99,6 +99,7 @@ class OrderCreateSerializer(serializers.Serializer):
     mode = serializers.ChoiceField(choices=Order.Mode.choices)
     name = serializers.CharField(min_length=2, max_length=120)
     phone = serializers.CharField(max_length=20, allow_blank=False, trim_whitespace=True)
+    email = serializers.EmailField(required=False, allow_blank=True, max_length=254, default="")
     address = serializers.CharField(required=False, allow_blank=True, max_length=500, default="")
     landmark = serializers.CharField(required=False, allow_blank=True, max_length=200, default="")
     outlet = serializers.CharField(required=False, allow_blank=True, max_length=60, default="")
@@ -114,6 +115,9 @@ class OrderCreateSerializer(serializers.Serializer):
         if not value or not str(value).strip():
             raise serializers.ValidationError("Mobile number is required.")
         return normalize_phone(value)
+
+    def validate_email(self, value):
+        return (value or "").strip().lower()
 
     def validate_items(self, value):
         merged: dict[str, int] = {}
@@ -172,6 +176,7 @@ class OrderCreateSerializer(serializers.Serializer):
             mode=validated_data["mode"],
             customer_name=validated_data["name"].strip(),
             phone=validated_data["phone"],
+            email=validated_data["email"],
             address=validated_data["address"].strip(),
             landmark=validated_data["landmark"].strip(),
             outlet=validated_data["outlet"],

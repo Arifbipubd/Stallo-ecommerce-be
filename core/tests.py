@@ -21,6 +21,7 @@ class ApiTestBase(APITestCase):
             "mode": "delivery",
             "name": "Bipu Das",
             "phone": "01719 517 242",
+            "email": "",
             "address": "House 12, Road 5, Dhanmondi, Dhaka",
             "landmark": "Near the mosque",
             "notes": "Extra spicy",

@@ -144,6 +144,7 @@ class OutletListView(generics.ListAPIView):
                 "mode": "delivery",
                 "name": "Bipu Das",
                 "phone": "01719 517 242",
+                "email": "bipu@example.com",
                 "address": "House 12, Road 5, Dhanmondi, Dhaka",
                 "landmark": "Near the mosque",
                 "notes": "Extra spicy please",
@@ -157,6 +158,7 @@ class OutletListView(generics.ListAPIView):
                 "mode": "takeaway",
                 "name": "Bipu Das",
                 "phone": "+8801719517242",
+                "email": "bipu@example.com",
                 "outlet": "mirpur",
                 "items": [{"id": "garlic-wings", "qty": 1}],
             },
@@ -175,6 +177,9 @@ class OrderCreateView(APIView):
         serializer = OrderCreateSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         order = serializer.save()
+        from .emails import send_order_emails
+
+        send_order_emails(order)
         return Response(OrderReceiptSerializer(order).data, status=status.HTTP_201_CREATED)
 
 

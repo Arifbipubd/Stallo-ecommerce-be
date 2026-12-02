@@ -264,6 +264,33 @@ if env_bool('DJANGO_BEHIND_PROXY'):
 # Keep in sync with `deliveryFee` in the storefront's src/data/site.ts.
 DELIVERY_FEE = int(os.getenv('DELIVERY_FEE', '80'))
 
+# Order confirmation emails (customer + company).
+# Prefer Amazon SES when USE_SES=true (uses boto3 + the same IAM role / AWS keys as S3).
+# Local default without SES: print to the API console.
+USE_SES = env_bool('USE_SES')
+AWS_SES_REGION_NAME = os.getenv('AWS_SES_REGION_NAME') or os.getenv('AWS_S3_REGION_NAME', 'ap-southeast-1')
+EMAIL_HOST = os.getenv('EMAIL_HOST', 'email-smtp.ap-southeast-1.amazonaws.com')
+EMAIL_PORT = int(os.getenv('EMAIL_PORT', '587'))
+EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_TLS = env_bool('EMAIL_USE_TLS', True)
+if os.getenv('EMAIL_BACKEND'):
+    EMAIL_BACKEND = os.environ['EMAIL_BACKEND']
+elif USE_SES:
+    EMAIL_BACKEND = 'core.mail.SesEmailBackend'
+elif EMAIL_HOST_USER:
+    EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
+else:
+    # No SES / SMTP configured — print messages to the API logs.
+    EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+# From address must be a verified identity in SES (email or domain).
+DEFAULT_FROM_EMAIL = os.getenv(
+    'DEFAULT_FROM_EMAIL',
+    'Stallo <noreply@stallofriedchicken.com>',
+)
+ORDERS_NOTIFY_EMAIL = os.getenv('ORDERS_NOTIFY_EMAIL', 'info@stallofriedchicken.com')
+SITE_PUBLIC_URL = os.getenv('SITE_PUBLIC_URL', 'https://stallofood.com')
+
 # Takeaway pickup scheduling (see core/hours.py for the opening hours).
 PICKUP_LEAD_MINUTES = int(os.getenv('PICKUP_LEAD_MINUTES', '30'))  # earliest pickup, from now
 PICKUP_STEP_MINUTES = 15  # pickup times are on the quarter hour
