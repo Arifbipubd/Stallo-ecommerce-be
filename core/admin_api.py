@@ -368,9 +368,17 @@ class AdminOrderDetailView(APIView):
         new_status = serializer.validated_data["status"]
         old_status = order.status
         if new_status != old_status:
+            actor = (request.user.get_username() if request.user.is_authenticated else "") or "staff"
+            # Older orders may have no timeline yet — seed a placed event first.
+            if not order.activities.exists():
+                log_order_activity(
+                    order,
+                    to_status=old_status,
+                    message="Order placed",
+                    actor="",
+                )
             order.status = new_status
             order.save(update_fields=["status", "updated_at"])
-            actor = (request.user.get_username() if request.user.is_authenticated else "") or "staff"
             label = dict(Order.Status.choices).get(new_status, new_status)
             log_order_activity(
                 order,
