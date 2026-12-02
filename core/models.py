@@ -96,7 +96,7 @@ class MenuItem(models.Model):
             offer = self.offer
         except ObjectDoesNotExist:
             return None
-        if offer.is_active and offer.offer_price is not None and offer.offer_price < self.price:
+        if offer.runs_on() and offer.offer_price is not None and offer.offer_price < self.price:
             return offer.offer_price
         return None
 
@@ -122,6 +122,17 @@ class TodaysOffer(models.Model):
     category) is still managed under Menu items: this only says which ones to show.
     """
 
+    # Matches datetime.date.weekday(): Monday=0 … Sunday=6.
+    WEEKDAY_LABELS = (
+        (0, "Monday"),
+        (1, "Tuesday"),
+        (2, "Wednesday"),
+        (3, "Thursday"),
+        (4, "Friday"),
+        (5, "Saturday"),
+        (6, "Sunday"),
+    )
+
     menu_item = models.OneToOneField(MenuItem, on_delete=models.CASCADE, related_name="offer")
     # Empty means "listed as an offer but no special price": it sells at the regular price.
     offer_price = models.PositiveIntegerField(
@@ -129,6 +140,12 @@ class TodaysOffer(models.Model):
     )
     sort_order = models.PositiveIntegerField(default=0, help_text="Smaller numbers show first.")
     is_active = models.BooleanField(default=True, help_text="Untick to hide it today without removing it.")
+    # Empty list = every day. Otherwise only these weekdays (0=Mon … 6=Sun).
+    weekdays = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Weekdays this offer runs (0=Mon … 6=Sun). Empty = every day.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -143,6 +160,25 @@ class TodaysOffer(models.Model):
             raise ValidationError(
                 {"offer_price": f"The offer price must be lower than the regular price (৳{item.price})."}
             )
+        days = self.weekdays if isinstance(self.weekdays, list) else []
+        bad = [d for d in days if not isinstance(d, int) or d < 0 or d > 6]
+        if bad:
+            raise ValidationError({"weekdays": "Weekdays must be integers from 0 (Mon) to 6 (Sun)."})
+
+    def normalized_weekdays(self) -> list[int]:
+        days = self.weekdays if isinstance(self.weekdays, list) else []
+        out = sorted({int(d) for d in days if isinstance(d, int) and 0 <= d <= 6})
+        return out
+
+    def runs_on(self, weekday: int | None = None) -> bool:
+        """True if this offer should show on the given weekday (local today if omitted)."""
+        if not self.is_active:
+            return False
+        from django.utils import timezone
+
+        day = timezone.localdate().weekday() if weekday is None else weekday
+        days = self.normalized_weekdays()
+        return not days or day in days
 
     def __str__(self):
         return self.menu_item.name

@@ -76,6 +76,12 @@ class TodaysOffersView(generics.ListAPIView):
             .order_by("offer__sort_order", "offer__id")
         )
 
+    def list(self, request, *args, **kwargs):
+        # Honor per-offer weekday schedule (empty weekdays = every day).
+        items = [m for m in self.get_queryset() if m.offer.runs_on()]
+        serializer = self.get_serializer(items, many=True)
+        return Response(serializer.data)
+
 
 @extend_schema(
     tags=["Menu"],

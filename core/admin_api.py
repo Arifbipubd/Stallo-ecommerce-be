@@ -8,7 +8,7 @@ Auth: Django staff users log in with username + password and get a DRF token
 from __future__ import annotations
 
 from django.contrib.auth import authenticate
-from django.db.models import Count, Sum
+from django.db.models import Count, Q, Sum
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
@@ -25,6 +25,17 @@ from .models import Category, MenuItem, Order, OrderItem, Outlet, TodaysOffer, l
 
 class IsStaff(permissions.IsAdminUser):
     """Staff or superuser — same bar as the Django admin."""
+
+
+def _admin_search(qs, request, fields: list[str]):
+    """Filter a queryset by `?q=` across the given icontains fields."""
+    q = (request.query_params.get("q") or "").strip()
+    if not q or not fields:
+        return qs
+    query = Q()
+    for field in fields:
+        query |= Q(**{f"{field}__icontains": q})
+    return qs.filter(query)
 
 
 # --- auth --------------------------------------------------------------------
@@ -293,7 +304,7 @@ class AdminOrderListView(generics.ListAPIView):
         status_filter = self.request.query_params.get("status")
         if status_filter:
             qs = qs.filter(status=status_filter)
-        return qs
+        return _admin_search(qs, self.request, ["public_id", "customer_name", "phone", "email"])
 
 
 @extend_schema(tags=["Admin"])
@@ -423,7 +434,7 @@ class AdminCategoryListView(generics.ListCreateAPIView):
         # Menu forms can request only active categories.
         if self.request.query_params.get("active") == "1":
             qs = qs.filter(is_active=True)
-        return qs
+        return _admin_search(qs, self.request, ["name", "slug"])
 
     def create(self, request, *args, **kwargs):
         serializer = AdminCategoryWriteSerializer(data=request.data)
@@ -528,6 +539,10 @@ class AdminMenuListView(generics.ListCreateAPIView):
             return AdminMenuItemWriteSerializer
         return AdminMenuItemSerializer
 
+    def get_queryset(self):
+        qs = MenuItem.objects.select_related("category", "offer").all()
+        return _admin_search(qs, self.request, ["name", "blurb", "slug", "category__name"])
+
     def create(self, request, *args, **kwargs):
         serializer = AdminMenuItemWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -571,11 +586,29 @@ class AdminMenuDetailView(APIView):
 
 # --- offers / outlets --------------------------------------------------------
 
+def _validate_weekdays(value):
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise serializers.ValidationError("Weekdays must be a list of integers (0=Mon … 6=Sun).")
+    out = sorted({int(d) for d in value})
+    if any(d < 0 or d > 6 for d in out):
+        raise serializers.ValidationError("Weekdays must be between 0 (Mon) and 6 (Sun).")
+    return out
+
+
 class AdminOfferSerializer(serializers.ModelSerializer):
     menu_item_id = serializers.CharField(source="menu_item.slug", read_only=True)
     menu_item_name = serializers.CharField(source="menu_item.name", read_only=True)
+    menu_item_available = serializers.BooleanField(source="menu_item.is_available", read_only=True)
     regular_price = serializers.IntegerField(source="menu_item.price", read_only=True)
     offer_price = serializers.IntegerField(required=False, allow_null=True)
+    weekdays = serializers.ListField(
+        child=serializers.IntegerField(min_value=0, max_value=6),
+        required=False,
+        allow_empty=True,
+    )
+    live_today = serializers.SerializerMethodField()
 
     class Meta:
         model = TodaysOffer
@@ -583,12 +616,37 @@ class AdminOfferSerializer(serializers.ModelSerializer):
             "id",
             "menu_item_id",
             "menu_item_name",
+            "menu_item_available",
             "regular_price",
             "offer_price",
             "sort_order",
             "is_active",
+            "weekdays",
+            "live_today",
         ]
-        read_only_fields = ["id", "menu_item_id", "menu_item_name", "regular_price"]
+        read_only_fields = [
+            "id",
+            "menu_item_id",
+            "menu_item_name",
+            "menu_item_available",
+            "regular_price",
+            "live_today",
+        ]
+
+    def get_live_today(self, obj):
+        # Match storefront rules: schedule + active offer + available menu item + active category.
+        item = obj.menu_item
+        if not item.is_available or not item.category.is_active:
+            return False
+        return obj.runs_on()
+
+    def validate_weekdays(self, value):
+        return _validate_weekdays(value)
+
+    def update(self, instance, validated_data):
+        if "weekdays" in validated_data:
+            validated_data["weekdays"] = _validate_weekdays(validated_data["weekdays"])
+        return super().update(instance, validated_data)
 
 
 class AdminOfferCreateSerializer(serializers.Serializer):
@@ -596,6 +654,12 @@ class AdminOfferCreateSerializer(serializers.Serializer):
     offer_price = serializers.IntegerField(required=False, allow_null=True)
     sort_order = serializers.IntegerField(required=False, default=0)
     is_active = serializers.BooleanField(required=False, default=True)
+    weekdays = serializers.ListField(
+        child=serializers.IntegerField(min_value=0, max_value=6),
+        required=False,
+        allow_empty=True,
+        default=list,
+    )
 
     def validate_menu_item_id(self, value):
         item = MenuItem.objects.filter(slug=value).first()
@@ -604,6 +668,9 @@ class AdminOfferCreateSerializer(serializers.Serializer):
         if TodaysOffer.objects.filter(menu_item=item).exists():
             raise serializers.ValidationError("That item is already an offer.")
         return value
+
+    def validate_weekdays(self, value):
+        return _validate_weekdays(value)
 
     def validate(self, attrs):
         item = MenuItem.objects.get(slug=attrs["menu_item_id"])
@@ -621,6 +688,7 @@ class AdminOfferCreateSerializer(serializers.Serializer):
             offer_price=validated_data.get("offer_price"),
             sort_order=validated_data.get("sort_order", 0),
             is_active=validated_data.get("is_active", True),
+            weekdays=validated_data.get("weekdays") or [],
         )
 
 
@@ -634,6 +702,10 @@ class AdminOfferListView(generics.ListCreateAPIView):
         if self.request.method == "POST":
             return AdminOfferCreateSerializer
         return AdminOfferSerializer
+
+    def get_queryset(self):
+        qs = TodaysOffer.objects.select_related("menu_item").all()
+        return _admin_search(qs, self.request, ["menu_item__name", "menu_item__slug"])
 
     def create(self, request, *args, **kwargs):
         serializer = AdminOfferCreateSerializer(data=request.data)
@@ -693,6 +765,9 @@ class AdminOutletListView(generics.ListCreateAPIView):
         if self.request.method == "POST":
             return AdminOutletWriteSerializer
         return AdminOutletSerializer
+
+    def get_queryset(self):
+        return _admin_search(Outlet.objects.all(), self.request, ["name", "address", "phone", "slug"])
 
     def create(self, request, *args, **kwargs):
         serializer = AdminOutletWriteSerializer(data=request.data)

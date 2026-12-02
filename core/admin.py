@@ -57,9 +57,9 @@ class MenuItemAdmin(admin.ModelAdmin):
 class TodaysOfferAdmin(admin.ModelAdmin):
     """Pick which menu items appear under "Today's offers"."""
 
-    list_display = ("menu_item", "price", "offer_price", "discount", "category", "sort_order", "is_active", "available")
+    list_display = ("menu_item", "price", "offer_price", "discount", "category", "sort_order", "is_active", "weekdays", "available")
     list_editable = ("offer_price", "sort_order", "is_active")
-    fields = ("menu_item", "offer_price", "sort_order", "is_active")
+    fields = ("menu_item", "offer_price", "sort_order", "is_active", "weekdays")
     list_select_related = ("menu_item", "menu_item__category")
     autocomplete_fields = ("menu_item",)  # search the whole menu by name
 
