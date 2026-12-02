@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import logging
+from email.utils import parseaddr
 
 import boto3
 from django.conf import settings
 from django.core.mail.backends.base import BaseEmailBackend
 
 logger = logging.getLogger(__name__)
+
+
+def _ses_source(from_email: str) -> str:
+    """SES Source must be a bare address; display names stay in the MIME From header."""
+    _, addr = parseaddr(from_email or "")
+    return (addr or from_email or "").strip()
 
 
 class SesEmailBackend(BaseEmailBackend):
@@ -37,13 +44,14 @@ class SesEmailBackend(BaseEmailBackend):
 
     def _send(self, message):
         from_email = message.from_email or settings.DEFAULT_FROM_EMAIL
+        source = _ses_source(from_email)
         destinations = list(message.to) + list(message.cc) + list(message.bcc)
 
         # Prefer raw MIME when there are attachments / alternatives (HTML + text).
         if message.attachments or getattr(message, "alternatives", None):
             raw = message.message()
             self.client.send_raw_email(
-                Source=from_email,
+                Source=source,
                 Destinations=destinations,
                 RawMessage={"Data": raw.as_bytes()},
             )
@@ -51,7 +59,7 @@ class SesEmailBackend(BaseEmailBackend):
 
         body: dict = {"Text": {"Data": message.body, "Charset": "UTF-8"}}
         self.client.send_email(
-            Source=from_email,
+            Source=source,
             Destination={"ToAddresses": list(message.to), "CcAddresses": list(message.cc)},
             Message={
                 "Subject": {"Data": message.subject, "Charset": "UTF-8"},
