@@ -182,9 +182,8 @@ on a dish. The item itself (name, price, category) is still managed under Menu i
 
 `python manage.py seed_menu` loads `core/fixtures/menu.json` (exported from the storefront's `src/data/site.ts`).
 It never overwrites category names or order you changed in the admin.
-The storefront still shows its own copy of the menu, so a **new product or category added in `/admin/` will not
-appear on the website**, and a changed price keeps showing the old one, until the frontend reads the menu from
-`/api/menu/` and `/api/categories/`. Orders are always charged at the database price.
+The storefront reads the menu from `/api/menu/` and `/api/categories/`, so products and categories added or edited
+in `/admin/` appear on the website without a code change. Orders are always charged at the database price.
 
 ## CORS
 

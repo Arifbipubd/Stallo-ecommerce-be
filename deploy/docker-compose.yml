@@ -51,6 +51,7 @@ services:
         # baked into the site at build time: where the visitor's browser finds the API
         NEXT_PUBLIC_API_URL: https://${API_DOMAIN}
         NEXT_PUBLIC_ACCOUNTS_ENABLED: ${NEXT_PUBLIC_ACCOUNTS_ENABLED:-}
+        NEXT_PUBLIC_META_PIXEL_ID: ${NEXT_PUBLIC_META_PIXEL_ID:-}
     image: stallo-frontend
     expose:
       - "3000"
