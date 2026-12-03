@@ -13,6 +13,13 @@ from .images import menu_image_path, optimize, validate_image_size
 _ORDER_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
+def clean_weekdays(days) -> list[int]:
+    """The valid weekdays (0=Mon … 6=Sun) in a stored schedule, sorted. Empty means "every day"."""
+    if not isinstance(days, list):
+        return []
+    return sorted({d for d in days if isinstance(d, int) and not isinstance(d, bool) and 0 <= d <= 6})
+
+
 def _new_public_id() -> str:
     return "ST-" + "".join(secrets.choice(_ORDER_ID_ALPHABET) for _ in range(6))
 
@@ -68,11 +75,41 @@ class MenuItem(models.Model):
         help_text="Required. Any photo up to 8 MB: it is resized and stored for you.",
     )
     featured = models.BooleanField(default=False)
-    is_available = models.BooleanField(default=True)
+    is_available = models.BooleanField(default=True, help_text="Untick to take it off the menu completely.")
+    # Empty list = every day. Otherwise it is only on the menu (and orderable) on these weekdays (0=Mon … 6=Sun).
+    weekdays = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Weekdays this item is on the menu (0=Mon … 6=Sun). Empty = every day.",
+    )
     sort_order = models.PositiveIntegerField(default=0)
 
     class Meta:
         ordering = ["sort_order", "id"]
+
+    def clean(self):
+        super().clean()
+        days = self.weekdays if isinstance(self.weekdays, list) else []
+        if any(isinstance(d, bool) or not isinstance(d, int) or not 0 <= d <= 6 for d in days):
+            raise ValidationError({"weekdays": "Weekdays must be integers from 0 (Mon) to 6 (Sun)."})
+
+    def normalized_weekdays(self) -> list[int]:
+        return clean_weekdays(self.weekdays)
+
+    def runs_on(self, weekday: int | None = None) -> bool:
+        """True if the schedule allows this item on the given weekday (local today if omitted)."""
+        from django.utils import timezone
+
+        day = timezone.localdate().weekday() if weekday is None else weekday
+        days = self.normalized_weekdays()
+        return not days or day in days
+
+    def is_on_menu(self, weekday: int | None = None) -> bool:
+        """
+        True if customers can see and order this item: switched on, its category shown, and scheduled for
+        the given weekday (local today if omitted). This is the one rule the menu, offers, extras and orders share.
+        """
+        return self.is_available and self.category.is_active and self.runs_on(weekday)
 
     def save(self, *args, **kwargs):
         if not self.slug:
@@ -166,9 +203,7 @@ class TodaysOffer(models.Model):
             raise ValidationError({"weekdays": "Weekdays must be integers from 0 (Mon) to 6 (Sun)."})
 
     def normalized_weekdays(self) -> list[int]:
-        days = self.weekdays if isinstance(self.weekdays, list) else []
-        out = sorted({int(d) for d in days if isinstance(d, int) and 0 <= d <= 6})
-        return out
+        return clean_weekdays(self.weekdays)
 
     def runs_on(self, weekday: int | None = None) -> bool:
         """True if this offer should show on the given weekday (local today if omitted)."""

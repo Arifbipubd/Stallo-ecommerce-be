@@ -35,13 +35,15 @@ def _thumb(item, height=44):
 
 @admin.register(MenuItem)
 class MenuItemAdmin(admin.ModelAdmin):
-    list_display = ("thumb", "name", "category", "price", "is_available", "featured", "sort_order")
+    list_display = ("thumb", "name", "category", "price", "is_available", "weekdays", "featured", "sort_order")
     list_display_links = ("thumb", "name")
     list_editable = ("price", "is_available", "featured", "sort_order")
     list_filter = ("category", "is_available", "featured")
     list_select_related = ("category",)
     search_fields = ("name", "slug")
-    fields = ("name", "category", "price", "blurb", "image", "preview", "is_available", "featured", "sort_order", "slug")
+    fields = (
+        "name", "category", "price", "blurb", "image", "preview", "is_available", "weekdays", "featured", "sort_order", "slug",
+    )
     readonly_fields = ("slug", "preview")  # slug: generated from the name on creation, never changed afterwards
 
     @admin.display(description="Picture")
@@ -80,8 +82,8 @@ class TodaysOfferAdmin(admin.ModelAdmin):
 
     @admin.display(description="On the menu", boolean=True)
     def available(self, obj):
-        # an offer on an item that is switched off (or in a hidden category) is not shown to customers
-        return obj.menu_item.is_available and obj.menu_item.category.is_active
+        # an offer on an item that is switched off (or in a hidden category, or not scheduled today) is not shown
+        return obj.menu_item.is_on_menu()
 
 
 @admin.register(AddOn)
@@ -104,8 +106,8 @@ class AddOnAdmin(admin.ModelAdmin):
 
     @admin.display(description="On the menu", boolean=True)
     def available(self, obj):
-        # an extra that is switched off (or in a hidden category) is not shown to customers
-        return obj.menu_item.is_available and obj.menu_item.category.is_active
+        # an extra that is switched off (or in a hidden category, or not scheduled today) is not shown
+        return obj.menu_item.is_on_menu()
 
 
 @admin.register(Outlet)

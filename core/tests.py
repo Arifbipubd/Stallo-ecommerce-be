@@ -1095,3 +1095,99 @@ class OfferPriceTests(ApiTestBase):
         res = self.client.post("/admin/core/todaysoffer/add/", {"menu_item": MenuItem.objects.get(slug="fries").pk, "sort_order": 1, "is_active": "on"})
         self.assertEqual(res.status_code, 200)
         self.assertFalse(TodaysOffer.objects.exists())
+
+
+class ScheduledMenuTests(ApiTestBase):
+    """A menu item can be limited to some weekdays (0=Mon … 6=Sun); empty means every day."""
+
+    MONDAY, TUESDAY = 0, 1
+
+    def on(self, weekday):
+        """Pretend today is the given weekday (2026-12-07 is a Monday)."""
+        import datetime
+
+        return patch("django.utils.timezone.localdate", return_value=datetime.date(2026, 12, 7 + weekday))
+
+    def menu_ids(self):
+        return [i["id"] for i in self.client.get(reverse("menu")).json()]
+
+    def test_an_item_without_a_schedule_is_on_the_menu_every_day(self):
+        for day in range(7):
+            with self.on(day):
+                self.assertIn("fries", self.menu_ids())
+
+    def test_a_scheduled_item_only_shows_on_its_days(self):
+        MenuItem.objects.filter(slug="fries").update(weekdays=[self.MONDAY])
+        with self.on(self.MONDAY):
+            self.assertIn("fries", self.menu_ids())
+        with self.on(self.TUESDAY):
+            self.assertNotIn("fries", self.menu_ids())
+
+    def test_a_scheduled_item_cannot_be_ordered_on_other_days(self):
+        MenuItem.objects.filter(slug="fries").update(weekdays=[self.MONDAY])
+        payload = self.delivery_payload(items=[{"id": "fries", "qty": 1}])
+        with self.on(self.TUESDAY):
+            res = self.client.post("/api/orders/", payload, format="json")
+            self.assertEqual(res.status_code, 400)
+            self.assertIn("not available right now", str(res.json()))
+        with self.on(self.MONDAY):
+            self.assertEqual(self.client.post("/api/orders/", payload, format="json").status_code, 201)
+
+    def test_a_scheduled_off_item_is_hidden_from_offers_and_extras_too(self):
+        from .models import AddOn, TodaysOffer
+
+        TodaysOffer.objects.all().delete()
+        AddOn.objects.all().delete()
+        fries = MenuItem.objects.get(slug="fries")
+        TodaysOffer.objects.create(menu_item=fries, offer_price=fries.price - 10)
+        AddOn.objects.create(menu_item=fries)
+        fries.weekdays = [self.MONDAY]
+        fries.save()
+        with self.on(self.MONDAY):
+            self.assertEqual([i["id"] for i in self.client.get("/api/offers/today/").json()], ["fries"])
+            self.assertEqual([i["id"] for i in self.client.get("/api/addons/").json()], ["fries"])
+        with self.on(self.TUESDAY):
+            self.assertEqual(self.client.get("/api/offers/today/").json(), [])
+            self.assertEqual(self.client.get("/api/addons/").json(), [])
+
+    def test_switching_an_item_off_still_beats_its_schedule(self):
+        MenuItem.objects.filter(slug="fries").update(weekdays=[self.MONDAY], is_available=False)
+        with self.on(self.MONDAY):
+            self.assertNotIn("fries", self.menu_ids())
+
+    def test_staff_can_set_and_clear_a_schedule_with_json_or_a_form(self):
+        from django.contrib.auth import get_user_model
+
+        self.client.force_authenticate(get_user_model().objects.create_superuser("boss", "b@example.com", "pw-12345"))
+        url = "/api/admin/menu/fries/"
+
+        res = self.client.patch(url, {"weekdays": [4, 1, 1]}, format="json")
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual(res.json()["weekdays"], [1, 4])
+        with self.on(self.TUESDAY):
+            self.assertTrue(self.client.get(url).json()["on_menu_today"])
+        with self.on(self.MONDAY):
+            self.assertFalse(self.client.get(url).json()["on_menu_today"])
+
+        # a multipart form can't carry an empty list, so the admin panel sends JSON text
+        res = self.client.patch(url, {"name": "Fries", "weekdays": "[0, 6]"}, format="multipart")
+        self.assertEqual(res.json()["weekdays"], [0, 6])
+        res = self.client.patch(url, {"name": "Fries", "weekdays": "[]"}, format="multipart")
+        self.assertEqual(res.json()["weekdays"], [])
+
+    def test_staff_cannot_save_a_bad_schedule(self):
+        from django.contrib.auth import get_user_model
+
+        self.client.force_authenticate(get_user_model().objects.create_superuser("boss", "b@example.com", "pw-12345"))
+        for bad in ([7], [-1], ["mon"], [True], "not json"):
+            res = self.client.patch("/api/admin/menu/fries/", {"weekdays": bad}, format="json")
+            self.assertEqual(res.status_code, 400, bad)
+        self.assertEqual(MenuItem.objects.get(slug="fries").weekdays, [])
+
+    def test_the_django_admin_lists_and_edits_the_schedule(self):
+        from django.contrib.auth import get_user_model
+
+        self.client.force_login(get_user_model().objects.create_superuser("boss", "b@example.com", "pw-12345"))
+        item = MenuItem.objects.get(slug="fries")
+        self.assertEqual(self.client.get("/admin/core/menuitem/").status_code, 200)
+        self.assertEqual(self.client.get(f"/admin/core/menuitem/{item.pk}/change/").status_code, 200)

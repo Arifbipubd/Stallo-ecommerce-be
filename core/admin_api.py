@@ -7,6 +7,8 @@ Auth: Django staff users log in with username + password and get a DRF token
 
 from __future__ import annotations
 
+import json
+
 from django.contrib.auth import authenticate
 from django.db.models import Count, Q, Sum
 from django.db.models.functions import TruncDate
@@ -20,7 +22,18 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from .models import AddOn, Category, MenuItem, Order, OrderItem, Outlet, TodaysOffer, log_order_activity, make_unique_slug
+from .models import (
+    AddOn,
+    Category,
+    MenuItem,
+    Order,
+    OrderItem,
+    Outlet,
+    TodaysOffer,
+    clean_weekdays,
+    log_order_activity,
+    make_unique_slug,
+)
 
 
 class IsStaff(permissions.IsAdminUser):
@@ -477,6 +490,8 @@ class AdminMenuItemSerializer(serializers.ModelSerializer):
     category_name = serializers.CharField(source="category.name", read_only=True)
     image = serializers.SerializerMethodField()
     offer_price = serializers.IntegerField(read_only=True, allow_null=True)
+    # True when customers can order it today: switched on, category shown, and scheduled for today.
+    on_menu_today = serializers.SerializerMethodField()
 
     class Meta:
         model = MenuItem
@@ -491,8 +506,13 @@ class AdminMenuItemSerializer(serializers.ModelSerializer):
             "image",
             "featured",
             "is_available",
+            "weekdays",
+            "on_menu_today",
             "sort_order",
         ]
+
+    def get_on_menu_today(self, obj):
+        return obj.is_on_menu()
 
     def get_image(self, obj):
         if not obj.image:
@@ -502,9 +522,33 @@ class AdminMenuItemSerializer(serializers.ModelSerializer):
         return request.build_absolute_uri(url) if request and url.startswith("/") else url
 
 
+class WeekdaysField(serializers.Field):
+    """
+    A list of weekdays (0=Mon … 6=Sun), where empty means every day. Accepts a JSON list, or a JSON string such as
+    "[0, 2]": a multipart form (used when a photo is uploaded) can't carry an empty list, so it sends a string.
+    """
+
+    def to_internal_value(self, data):
+        if isinstance(data, str):
+            try:
+                data = json.loads(data) if data.strip() else []
+            except ValueError:
+                raise serializers.ValidationError("Weekdays must be a list of integers (0=Mon … 6=Sun).")
+        if data is None:
+            return []
+        if not isinstance(data, list) or any(isinstance(d, bool) or not isinstance(d, int) for d in data):
+            raise serializers.ValidationError("Weekdays must be a list of integers (0=Mon … 6=Sun).")
+        return _validate_weekdays(data)
+
+    def to_representation(self, value):
+        return clean_weekdays(value)
+
+
 class AdminMenuItemWriteSerializer(serializers.ModelSerializer):
     category = serializers.SlugRelatedField(slug_field="slug", queryset=Category.objects.all())
     image = serializers.ImageField(required=False, allow_null=True)
+    # Empty = every day.
+    weekdays = WeekdaysField(required=False)
 
     class Meta:
         model = MenuItem
@@ -516,6 +560,7 @@ class AdminMenuItemWriteSerializer(serializers.ModelSerializer):
             "image",
             "featured",
             "is_available",
+            "weekdays",
             "sort_order",
         ]
 
@@ -637,11 +682,8 @@ class AdminOfferSerializer(serializers.ModelSerializer):
         ]
 
     def get_live_today(self, obj):
-        # Match storefront rules: schedule + active offer + available menu item + active category.
-        item = obj.menu_item
-        if not item.is_available or not item.category.is_active:
-            return False
-        return obj.runs_on()
+        # Match storefront rules: schedule + active offer + the item is on today's menu.
+        return obj.menu_item.is_on_menu() and obj.runs_on()
 
     def validate_weekdays(self, value):
         return _validate_weekdays(value)

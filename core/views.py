@@ -49,6 +49,11 @@ class MenuListView(generics.ListAPIView):
     serializer_class = MenuItemSerializer
     pagination_class = None
 
+    def list(self, request, *args, **kwargs):
+        # Honor each item's weekday schedule (empty weekdays = every day).
+        items = [m for m in self.get_queryset() if m.runs_on()]
+        return Response(self.get_serializer(items, many=True).data)
+
 
 @extend_schema(tags=["Menu"], summary="List menu categories (in display order)")
 class CategoryListView(generics.ListAPIView):
@@ -78,7 +83,7 @@ class TodaysOffersView(generics.ListAPIView):
 
     def list(self, request, *args, **kwargs):
         # Honor per-offer weekday schedule (empty weekdays = every day).
-        items = [m for m in self.get_queryset() if m.offer.runs_on()]
+        items = [m for m in self.get_queryset() if m.runs_on() and m.offer.runs_on()]
         serializer = self.get_serializer(items, many=True)
         return Response(serializer.data)
 
@@ -101,6 +106,11 @@ class AddOnsView(generics.ListAPIView):
             .select_related("category", "offer")
             .order_by("addon__sort_order", "addon__id")
         )
+
+    def list(self, request, *args, **kwargs):
+        # An extra that is not on today's menu can't be ordered, so it isn't suggested either.
+        items = [m for m in self.get_queryset() if m.runs_on()]
+        return Response(self.get_serializer(items, many=True).data)
 
 
 @extend_schema(

@@ -134,9 +134,8 @@ class OrderCreateSerializer(serializers.Serializer):
         missing = [slug for slug in merged if slug not in found]
         if missing:
             raise serializers.ValidationError(f"Unknown menu item: {', '.join(missing)}.")
-        unavailable = [
-            found[slug].name for slug in merged if not (found[slug].is_available and found[slug].category.is_active)
-        ]
+        # off, in a hidden category, or not scheduled for today
+        unavailable = [found[slug].name for slug in merged if not found[slug].is_on_menu()]
         if unavailable:
             raise serializers.ValidationError(f"Sorry, not available right now: {', '.join(unavailable)}.")
         return [{"menu_item": found[slug], "qty": qty} for slug, qty in merged.items()]
