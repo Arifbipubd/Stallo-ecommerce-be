@@ -267,7 +267,7 @@ class AdminDashboardView(APIView):
         orders_today_count = today_qs.count()
         orders_total = orders.count()
         revenue_total = int(
-            orders.exclude(status=Order.Status.CANCELLED).aggregate(s=Sum("total"))["s"] or 0
+            orders.filter(status=Order.Status.COMPLETED).aggregate(s=Sum("total"))["s"] or 0
         )
 
         return Response(
