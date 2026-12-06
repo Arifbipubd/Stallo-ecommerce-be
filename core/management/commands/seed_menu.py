@@ -64,5 +64,13 @@ class Command(BaseCommand):
             for order, slug in enumerate(STARTER_ADDONS):
                 item = MenuItem.objects.filter(slug=slug).first()
                 if item:
-                    AddOn.objects.create(menu_item=item, sort_order=order)
+                    AddOn.objects.create(
+                        slug=item.slug,
+                        name=item.name,
+                        price=item.price,
+                        blurb=item.blurb or "",
+                        image=item.image.name if item.image else "",
+                        sort_order=order,
+                        is_active=True,
+                    )
         self.stdout.write(self.style.SUCCESS(f"Seeded {len(data['items'])} menu items and {len(data['outlets'])} outlets."))

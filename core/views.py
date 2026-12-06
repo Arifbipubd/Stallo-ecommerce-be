@@ -10,7 +10,7 @@ from django.conf import settings
 
 from . import hours
 from .auth import SoftTokenAuthentication
-from .models import Address, Category, MenuItem, Order, Outlet
+from .models import AddOn, Address, Category, MenuItem, Order, Outlet
 from .serializers import (
     AddressSerializer,
     AuthResponseSerializer,
@@ -19,6 +19,7 @@ from .serializers import (
     CustomerSerializer,
     LoginSerializer,
     OrderHistorySerializer,
+    PublicAddOnSerializer,
     RegisterSerializer,
     MenuItemSerializer,
     OrderCreateSerializer,
@@ -92,25 +93,16 @@ class TodaysOffersView(generics.ListAPIView):
     tags=["Menu"],
     summary="Add-ons (extras suggested with an item)",
     description=(
-        "The menu items the admin picked as extras, in order. Same shape as /api/menu/. To buy one, add it to the "
-        "order like any other item: it is priced like the menu (`offer_price` if it has one, else `price`)."
+        "Standalone extras the admin created, in order. Same shape as /api/menu/. To buy one, add it to the "
+        "order like any other item (send its `id` as a line)."
     ),
 )
 class AddOnsView(generics.ListAPIView):
-    serializer_class = MenuItemSerializer
+    serializer_class = PublicAddOnSerializer
     pagination_class = None
 
     def get_queryset(self):
-        return (
-            MenuItem.objects.filter(addon__is_active=True, is_available=True, category__is_active=True)
-            .select_related("category", "offer")
-            .order_by("addon__sort_order", "addon__id")
-        )
-
-    def list(self, request, *args, **kwargs):
-        # An extra that is not on today's menu can't be ordered, so it isn't suggested either.
-        items = [m for m in self.get_queryset() if m.runs_on()]
-        return Response(self.get_serializer(items, many=True).data)
+        return AddOn.objects.filter(is_active=True).order_by("sort_order", "id")
 
 
 @extend_schema(

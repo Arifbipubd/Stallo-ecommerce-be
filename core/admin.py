@@ -88,26 +88,12 @@ class TodaysOfferAdmin(admin.ModelAdmin):
 
 @admin.register(AddOn)
 class AddOnAdmin(admin.ModelAdmin):
-    """Pick which menu items are suggested as extras when something is added to the cart."""
+    """Standalone extras suggested when something is added to the cart."""
 
-    list_display = ("menu_item", "price", "category", "sort_order", "is_active", "available")
+    list_display = ("name", "price", "sort_order", "is_active")
     list_editable = ("sort_order", "is_active")
-    fields = ("menu_item", "sort_order", "is_active")
-    list_select_related = ("menu_item", "menu_item__category")
-    autocomplete_fields = ("menu_item",)  # search the whole menu by name
-
-    @admin.display(description="Price (৳)", ordering="menu_item__price")
-    def price(self, obj):
-        return obj.menu_item.price
-
-    @admin.display(description="Category", ordering="menu_item__category__name")
-    def category(self, obj):
-        return obj.menu_item.category
-
-    @admin.display(description="On the menu", boolean=True)
-    def available(self, obj):
-        # an extra that is switched off (or in a hidden category, or not scheduled today) is not shown
-        return obj.menu_item.is_on_menu()
+    search_fields = ("name", "slug")
+    fields = ("name", "price", "blurb", "image", "sort_order", "is_active")
 
 
 @admin.register(Outlet)
@@ -144,7 +130,7 @@ class OrderItemInline(admin.TabularInline):
     model = OrderItem
     extra = 0
     can_delete = False
-    readonly_fields = ("menu_item", "name", "unit_price", "quantity", "line_total")
+    readonly_fields = ("menu_item", "addon", "name", "unit_price", "quantity", "line_total")
     fields = readonly_fields
 
     def has_add_permission(self, request, obj=None):

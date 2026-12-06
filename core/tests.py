@@ -474,22 +474,17 @@ class AdminPanelTests(ApiTestBase):
         self.assertEqual(res.status_code, 302, getattr(res, "context", None) and res.context["adminform"].form.errors)
         self.assertEqual([i["id"] for i in self.client.get("/api/offers/today/").json()], ["fries"])
 
-    def test_pick_an_addon_from_the_menu_in_admin(self):
+    def test_create_a_standalone_addon_in_admin(self):
         from .models import AddOn
 
         AddOn.objects.all().delete()
-        leg = MenuItem.objects.get(slug="bbq-leg")
-        res = self.client.post("/admin/core/addon/add/", {"menu_item": leg.pk, "sort_order": 1, "is_active": "on"})
+        res = self.client.post(
+            "/admin/core/addon/add/",
+            {"name": "BBQ Leg Extra", "price": 220, "sort_order": 1, "is_active": "on"},
+        )
         self.assertEqual(res.status_code, 302, getattr(res, "context", None) and res.context["adminform"].form.errors)
         self.client.logout()
-        self.assertEqual([i["id"] for i in self.client.get("/api/addons/").json()], ["bbq-leg"])
-
-    def test_menu_item_autocomplete_works_for_the_addon_picker(self):
-        res = self.client.get(
-            "/admin/autocomplete/", {"term": "fries", "app_label": "core", "model_name": "addon", "field_name": "menu_item"}
-        )
-        self.assertEqual(res.status_code, 200)
-        self.assertTrue(any("Fries" in r["text"] for r in res.json()["results"]))
+        self.assertEqual([i["id"] for i in self.client.get("/api/addons/").json()], ["bbq-leg-extra"])
 
     def test_menu_item_autocomplete_works_for_the_offer_picker(self):
         res = self.client.get(
@@ -619,49 +614,55 @@ class AddOnTests(ApiTestBase):
             set(first), {"id", "name", "price", "offer_price", "category", "category_name", "blurb", "image", "featured"}
         )
 
-    def test_admin_can_pick_any_menu_item_and_order_them(self):
+    def test_admin_can_create_standalone_addons_and_order_them(self):
         from .models import AddOn
 
         AddOn.objects.all().delete()
-        AddOn.objects.create(menu_item=MenuItem.objects.get(slug="bbq-leg"), sort_order=2)
-        AddOn.objects.create(menu_item=MenuItem.objects.get(slug="fries"), sort_order=1)
+        AddOn.objects.create(name="BBQ Leg", price=220, slug="bbq-leg", sort_order=2)
+        AddOn.objects.create(name="Fries", price=160, slug="fries", sort_order=1)
         self.assertEqual(self.slugs(), ["fries", "bbq-leg"])
 
-    def test_switched_off_or_unavailable_items_are_not_suggested(self):
+    def test_inactive_addons_are_not_suggested(self):
         from .models import AddOn
 
-        AddOn.objects.filter(menu_item__slug="wrap").update(is_active=False)
-        MenuItem.objects.filter(slug="pops").update(is_available=False)
-        self.assertEqual(self.slugs(), ["fries", "nuggets", "hot-wings", "garlic-wings"])
+        AddOn.objects.filter(slug="wrap").update(is_active=False)
+        self.assertEqual(self.slugs(), ["fries", "nuggets", "pops", "hot-wings", "garlic-wings"])
 
-    def test_an_item_cannot_be_an_addon_twice(self):
+    def test_addon_slugs_must_be_unique(self):
         from django.db import IntegrityError, transaction
         from .models import AddOn
 
         with self.assertRaises(IntegrityError), transaction.atomic():
-            AddOn.objects.create(menu_item=MenuItem.objects.get(slug="fries"))
+            AddOn.objects.create(name="Fries again", price=160, slug="fries")
 
     def test_seeding_again_does_not_bring_back_removed_addons(self):
         from .models import AddOn
 
         AddOn.objects.all().delete()
-        AddOn.objects.create(menu_item=MenuItem.objects.get(slug="bbq-leg"))
+        AddOn.objects.create(name="BBQ Leg", price=220, slug="bbq-leg")
         call_command("seed_menu", verbosity=0)
         self.assertEqual(self.slugs(), ["bbq-leg"])
 
-    def test_an_active_offer_on_an_addon_shows_and_is_charged(self):
-        from .models import TodaysOffer
-
-        TodaysOffer.objects.create(menu_item=MenuItem.objects.get(slug="fries"), offer_price=100)  # fries cost 160
+    def test_addon_lines_are_charged_at_their_own_price(self):
         fries = {i["id"]: i for i in self.client.get(self.url).json()}["fries"]
-        self.assertEqual((fries["price"], fries["offer_price"]), (160, 100))
+        self.assertEqual((fries["price"], fries["offer_price"]), (160, None))
         order = self.client.post(
             "/api/orders/",
             self.delivery_payload(items=[{"id": "fries", "qty": 2}]),
             format="json",
         )
         self.assertEqual(order.status_code, 201, order.content)
-        self.assertEqual(order.json()["total"], 200 + 80)
+        # If "fries" is also a menu item, the menu wins and may apply an offer — use a unique addon.
+        from .models import AddOn
+
+        AddOn.objects.create(name="Extra Dip", price=40, slug="extra-dip", is_active=True)
+        order = self.client.post(
+            "/api/orders/",
+            self.delivery_payload(items=[{"id": "extra-dip", "qty": 3}]),
+            format="json",
+        )
+        self.assertEqual(order.status_code, 201, order.content)
+        self.assertEqual(order.json()["total"], 120 + 80)
 
 
 def picture(width=3000, height=2000, fmt="JPEG", orientation=None, color=(200, 40, 20)):
@@ -748,11 +749,15 @@ class ProductPictureTests(ApiTestBase):
         self.assertTrue(row["image"].endswith(item.image.name.split("/")[-1]))
 
     def test_offers_and_addons_carry_the_picture_too(self):
-        self.attach("fries")  # an add-on
+        from .models import AddOn
+
+        addon_row = AddOn.objects.get(slug="fries")
+        addon_row.image = picture()
+        addon_row.save()
         self.attach("bucket-26")  # an offer
         addon = next(i for i in self.client.get("/api/addons/").json() if i["id"] == "fries")
         offer = next(i for i in self.client.get("/api/offers/today/").json() if i["id"] == "bucket-26")
-        self.assertIn("/media/menu/fries-", addon["image"])
+        self.assertIn("/media/menu/addon-fries-", addon["image"])
         self.assertIn("/media/menu/bucket-26-", offer["image"])
 
     def test_replacing_a_picture_removes_the_old_file(self):
@@ -1137,22 +1142,23 @@ class ScheduledMenuTests(ApiTestBase):
         with self.on(self.MONDAY):
             self.assertEqual(self.client.post("/api/orders/", payload, format="json").status_code, 201)
 
-    def test_a_scheduled_off_item_is_hidden_from_offers_and_extras_too(self):
+    def test_a_scheduled_off_item_is_hidden_from_offers_too(self):
         from .models import AddOn, TodaysOffer
 
         TodaysOffer.objects.all().delete()
         AddOn.objects.all().delete()
         fries = MenuItem.objects.get(slug="fries")
         TodaysOffer.objects.create(menu_item=fries, offer_price=fries.price - 10)
-        AddOn.objects.create(menu_item=fries)
+        AddOn.objects.create(name="Standalone Fries Extra", price=160, slug="fries-extra", is_active=True)
         fries.weekdays = [self.MONDAY]
         fries.save()
         with self.on(self.MONDAY):
             self.assertEqual([i["id"] for i in self.client.get("/api/offers/today/").json()], ["fries"])
-            self.assertEqual([i["id"] for i in self.client.get("/api/addons/").json()], ["fries"])
+            self.assertEqual([i["id"] for i in self.client.get("/api/addons/").json()], ["fries-extra"])
         with self.on(self.TUESDAY):
             self.assertEqual(self.client.get("/api/offers/today/").json(), [])
-            self.assertEqual(self.client.get("/api/addons/").json(), [])
+            # Standalone add-ons are not tied to menu weekdays.
+            self.assertEqual([i["id"] for i in self.client.get("/api/addons/").json()], ["fries-extra"])
 
     def test_switching_an_item_off_still_beats_its_schedule(self):
         MenuItem.objects.filter(slug="fries").update(weekdays=[self.MONDAY], is_available=False)

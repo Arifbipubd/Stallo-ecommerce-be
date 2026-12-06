@@ -8,7 +8,7 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from . import hours
-from .models import Address, Category, Customer, MenuItem, Order, OrderItem, Outlet
+from .models import AddOn, Address, Category, Customer, MenuItem, Order, OrderItem, Outlet
 
 _PHONE_RE = re.compile(r"^(?:\+?88)?(01[3-9]\d{8})$")
 
@@ -53,6 +53,41 @@ class MenuItemSerializer(serializers.ModelSerializer):
         url = obj.image.url
         request = self.context.get("request")
         # S3 gives a full address already; local files give "/media/..." which needs this server's address
+        return request.build_absolute_uri(url) if request and url.startswith("/") else url
+
+
+class PublicAddOnSerializer(serializers.ModelSerializer):
+    """Same shape as MenuItemSerializer so the storefront can reuse extras UI."""
+
+    id = serializers.CharField(source="slug")
+    offer_price = serializers.SerializerMethodField()
+    category = serializers.SerializerMethodField()
+    category_name = serializers.SerializerMethodField()
+    featured = serializers.SerializerMethodField()
+    image = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AddOn
+        fields = ["id", "name", "price", "offer_price", "category", "category_name", "blurb", "image", "featured"]
+
+    def get_offer_price(self, obj):
+        return None
+
+    def get_category(self, obj):
+        return "addons"
+
+    def get_category_name(self, obj):
+        return "Add-ons"
+
+    def get_featured(self, obj):
+        return False
+
+    @extend_schema_field(OpenApiTypes.URI)
+    def get_image(self, obj):
+        if not obj.image:
+            return None
+        url = obj.image.url
+        request = self.context.get("request")
         return request.build_absolute_uri(url) if request and url.startswith("/") else url
 
 
@@ -129,17 +164,31 @@ class OrderCreateSerializer(serializers.Serializer):
         if any(qty > MAX_QTY for qty in merged.values()):
             raise serializers.ValidationError(f"You can order at most {MAX_QTY} of one item.")
 
-        found = {
+        found_menu = {
             m.slug: m for m in MenuItem.objects.select_related("category", "offer").filter(slug__in=merged.keys())
         }
-        missing = [slug for slug in merged if slug not in found]
+        found_addons = {
+            a.slug: a for a in AddOn.objects.filter(slug__in=merged.keys(), is_active=True)
+        }
+        lines = []
+        missing = []
+        unavailable = []
+        for slug, qty in merged.items():
+            if slug in found_menu:
+                item = found_menu[slug]
+                if not item.is_on_menu():
+                    unavailable.append(item.name)
+                else:
+                    lines.append({"kind": "menu", "item": item, "qty": qty})
+            elif slug in found_addons:
+                lines.append({"kind": "addon", "item": found_addons[slug], "qty": qty})
+            else:
+                missing.append(slug)
         if missing:
             raise serializers.ValidationError(f"Unknown menu item: {', '.join(missing)}.")
-        # off, in a hidden category, or not scheduled for today
-        unavailable = [found[slug].name for slug in merged if not found[slug].is_on_menu()]
         if unavailable:
             raise serializers.ValidationError(f"Sorry, not available right now: {', '.join(unavailable)}.")
-        return [{"menu_item": found[slug], "qty": qty} for slug, qty in merged.items()]
+        return lines
 
     def validate(self, attrs):
         if not hours.is_open_now():
@@ -170,8 +219,11 @@ class OrderCreateSerializer(serializers.Serializer):
         request = self.context.get("request")
         user = getattr(request, "user", None)
         customer = getattr(user, "customer", None) if user and user.is_authenticated else None
-        # each piece costs its offer price while it is one of today's offers, else the menu price
-        subtotal = sum(l["menu_item"].current_price * l["qty"] for l in lines)
+        def unit_price(line):
+            item = line["item"]
+            return item.current_price if line["kind"] == "menu" else item.price
+
+        subtotal = sum(unit_price(l) * l["qty"] for l in lines)
         # delivery orders pay a flat fee; takeaway is free. Decided here, never by the client.
         delivery_fee = settings.DELIVERY_FEE if validated_data["mode"] == Order.Mode.DELIVERY else 0
         order = Order.objects.create(
@@ -198,9 +250,10 @@ class OrderCreateSerializer(serializers.Serializer):
         OrderItem.objects.bulk_create(
             OrderItem(
                 order=order,
-                menu_item=l["menu_item"],
-                name=l["menu_item"].name,
-                unit_price=l["menu_item"].current_price,
+                menu_item=l["item"] if l["kind"] == "menu" else None,
+                addon=l["item"] if l["kind"] == "addon" else None,
+                name=l["item"].name,
+                unit_price=unit_price(l),
                 quantity=l["qty"],
             )
             for l in lines
@@ -243,13 +296,13 @@ class OrderReceiptSerializer(serializers.ModelSerializer):
     def get_items(self, order):
         return [
             {
-                "id": i.menu_item.slug,
+                "id": i.catalog_id,
                 "name": i.name,
                 "qty": i.quantity,
                 "unit_price": i.unit_price,
                 "line_total": i.line_total,
             }
-            for i in order.items.all()
+            for i in order.items.select_related("menu_item", "addon")
         ]
 
 

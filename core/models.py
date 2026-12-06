@@ -7,7 +7,7 @@ from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.utils.text import slugify
 
-from .images import menu_image_path, optimize, validate_image_size
+from .images import addon_image_path, menu_image_path, optimize, validate_image_size
 
 # No 0/O/1/I so order numbers are easy to read out over the phone.
 _ORDER_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -221,13 +221,20 @@ class TodaysOffer(models.Model):
 
 class AddOn(models.Model):
     """
-    A menu item the admin offers as an extra ("Make it a meal") when a customer adds something to
-    the cart. The item itself (name, price, category) is still managed under Menu items: this only
-    says which ones to suggest, and in what order. An extra is sold at the item's current price,
-    so an active Today's offer on it applies here too.
+    A standalone extra ("Make it a meal") suggested when a customer adds something to the cart.
+    Managed on its own in admin — not linked to a menu item.
     """
 
-    menu_item = models.OneToOneField(MenuItem, on_delete=models.CASCADE, related_name="addon")
+    slug = models.SlugField(unique=True, blank=True, editable=False, help_text="Made from the name automatically.")
+    name = models.CharField(max_length=120)
+    price = models.PositiveIntegerField(help_text="Price in BDT (whole taka).")
+    blurb = models.CharField(max_length=300, blank=True, default="")
+    image = models.ImageField(
+        upload_to=addon_image_path,
+        blank=True,
+        validators=[validate_image_size],
+        help_text="Optional photo up to 8 MB; resized before storage.",
+    )
     sort_order = models.PositiveIntegerField(default=0, help_text="Smaller numbers show first.")
     is_active = models.BooleanField(default=True, help_text="Untick to stop suggesting it without removing it.")
     created_at = models.DateTimeField(auto_now_add=True)
@@ -237,8 +244,26 @@ class AddOn(models.Model):
         verbose_name = "add-on"
         verbose_name_plural = "add-ons"
 
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            self.slug = make_unique_slug(self, self.name, "addon")
+        old_image = ""
+        if self.pk:
+            old_image = AddOn.objects.filter(pk=self.pk).values_list("image", flat=True).first() or ""
+        if self.image and not self.image._committed:
+            self.image = optimize(self.image)
+        super().save(*args, **kwargs)
+        if old_image and old_image != (self.image.name or ""):
+            self.image.storage.delete(old_image)
+
     def __str__(self):
-        return self.menu_item.name
+        return self.name
+
+
+@receiver(post_delete, sender=AddOn)
+def _delete_picture_with_addon(sender, instance, **kwargs):
+    if instance.image:
+        instance.image.storage.delete(instance.image.name)
 
 
 class Outlet(models.Model):
@@ -354,7 +379,8 @@ class Order(models.Model):
 
 class OrderItem(models.Model):
     order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="items")
-    menu_item = models.ForeignKey(MenuItem, on_delete=models.PROTECT, related_name="+")
+    menu_item = models.ForeignKey(MenuItem, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    addon = models.ForeignKey(AddOn, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
     # Snapshot so old orders keep their name/price if the menu changes later.
     name = models.CharField(max_length=120)
     unit_price = models.PositiveIntegerField()
@@ -363,6 +389,14 @@ class OrderItem(models.Model):
     @property
     def line_total(self) -> int:
         return self.unit_price * self.quantity
+
+    @property
+    def catalog_id(self) -> str:
+        if self.menu_item_id:
+            return self.menu_item.slug
+        if self.addon_id:
+            return self.addon.slug
+        return ""
 
     def __str__(self):
         return f"{self.quantity} × {self.name}"

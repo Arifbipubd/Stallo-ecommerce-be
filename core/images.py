@@ -45,3 +45,11 @@ def menu_image_path(instance, filename: str) -> str:
     never reuses an address, so browsers and CDNs can cache every picture for good.
     """
     return f"menu/{instance.slug or 'item'}-{uuid.uuid4().hex[:8]}.webp"
+
+
+def addon_image_path(instance, filename: str) -> str:
+    """
+    Same idea as menu pictures. Stored under menu/ so the existing S3 bucket/IAM
+    policy (menu/*) covers add-on uploads without a separate prefix.
+    """
+    return f"menu/addon-{instance.slug or 'addon'}-{uuid.uuid4().hex[:8]}.webp"
