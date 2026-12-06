@@ -145,7 +145,22 @@ class OrderCreateSerializer(serializers.Serializer):
         help_text="Takeaway only: when you'll collect (ISO 8601). Leave out for as soon as possible. "
         "Get the choices from GET /api/pickup-slots/.",
     )
+    payment_method = serializers.ChoiceField(
+        choices=Order.Payment.choices,
+        default=Order.Payment.COD,
+        required=False,
+        help_text="`cod` (cash) or `ssl` (SSLCommerz online). Online needs store credentials on the server.",
+    )
     items = OrderLineInputSerializer(many=True, allow_empty=False)
+
+    def validate_payment_method(self, value):
+        from . import sslcommerz
+
+        if value == Order.Payment.SSL and not sslcommerz.configured():
+            raise serializers.ValidationError(
+                "Online payment is not available right now. Please choose cash on delivery."
+            )
+        return value
 
     def validate_phone(self, value):
         if not value or not str(value).strip():
@@ -226,6 +241,7 @@ class OrderCreateSerializer(serializers.Serializer):
         subtotal = sum(unit_price(l) * l["qty"] for l in lines)
         # delivery orders pay a flat fee; takeaway is free. Decided here, never by the client.
         delivery_fee = settings.DELIVERY_FEE if validated_data["mode"] == Order.Mode.DELIVERY else 0
+        method = validated_data.get("payment_method") or Order.Payment.COD
         order = Order.objects.create(
             mode=validated_data["mode"],
             customer_name=validated_data["name"].strip(),
@@ -236,7 +252,8 @@ class OrderCreateSerializer(serializers.Serializer):
             outlet=validated_data["outlet"],
             notes=validated_data["notes"].strip(),
             pickup_time=validated_data.get("pickup_time"),
-            payment_method=Order.Payment.COD,
+            payment_method=method,
+            payment_status=Order.PaymentStatus.UNPAID,
             subtotal=subtotal,
             delivery_fee=delivery_fee,
             total=subtotal + delivery_fee,
@@ -285,12 +302,27 @@ class OrderReceiptSerializer(serializers.ModelSerializer):
     order_id = serializers.CharField(source="public_id")
     outlet = serializers.CharField(source="outlet.name", default=None)
     items = serializers.SerializerMethodField()
+    payment_url = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
         fields = [
-            "order_id", "status", "mode", "payment_method", "outlet", "pickup_time", "subtotal", "delivery_fee", "total", "items",
+            "order_id",
+            "status",
+            "mode",
+            "payment_method",
+            "payment_status",
+            "payment_url",
+            "outlet",
+            "pickup_time",
+            "subtotal",
+            "delivery_fee",
+            "total",
+            "items",
         ]
+
+    def get_payment_url(self, order):
+        return self.context.get("payment_url")
 
     @extend_schema_field(ReceiptLineSerializer(many=True))
     def get_items(self, order):

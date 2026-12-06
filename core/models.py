@@ -334,11 +334,25 @@ class Order(models.Model):
 
     class Payment(models.TextChoices):
         COD = "cod", "Cash on delivery"
+        SSL = "ssl", "Online payment (SSLCommerz)"
+
+    class PaymentStatus(models.TextChoices):
+        UNPAID = "unpaid", "Unpaid"
+        PAID = "paid", "Paid"
+        FAILED = "failed", "Failed"
 
     public_id = models.CharField(max_length=12, unique=True, editable=False)
     mode = models.CharField(max_length=10, choices=Mode.choices)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
     payment_method = models.CharField(max_length=10, choices=Payment.choices, default=Payment.COD)
+    payment_status = models.CharField(
+        max_length=10,
+        choices=PaymentStatus.choices,
+        default=PaymentStatus.UNPAID,
+        help_text="Online: unpaid until SSLCommerz confirms. COD stays unpaid (cash later).",
+    )
+    ssl_sessionkey = models.CharField(max_length=100, blank=True, default="")
+    ssl_val_id = models.CharField(max_length=100, blank=True, default="")
 
     # Set when the customer was logged in; guest orders leave this empty.
     customer = models.ForeignKey(Customer, null=True, blank=True, on_delete=models.SET_NULL, related_name="orders")

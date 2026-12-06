@@ -38,6 +38,10 @@ services:
       DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-}
       ORDERS_NOTIFY_EMAIL: ${ORDERS_NOTIFY_EMAIL:-}
       SITE_PUBLIC_URL: ${SITE_PUBLIC_URL:-}
+      API_PUBLIC_URL: ${API_PUBLIC_URL:-}
+      SSLCOMMERZ_STORE_ID: ${SSLCOMMERZ_STORE_ID:-}
+      SSLCOMMERZ_STORE_PASSWD: ${SSLCOMMERZ_STORE_PASSWD:-}
+      SSLCOMMERZ_IS_SANDBOX: ${SSLCOMMERZ_IS_SANDBOX:-false}
     volumes:
       - stallo-data:/data   # the SQLite database: your orders live here (see backup.sh)
     expose:

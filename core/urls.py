@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import admin_api, views
+from . import admin_api, payments, views
 
 urlpatterns = [
     path("health/", views.health, name="health"),
@@ -11,6 +11,10 @@ urlpatterns = [
     path("outlets/", views.OutletListView.as_view(), name="outlets"),
     path("pickup-slots/", views.pickup_slots, name="pickup-slots"),
     path("orders/", views.OrderCreateView.as_view(), name="order-create"),
+    path("payments/sslcommerz/success/", payments.ssl_success, name="ssl-success"),
+    path("payments/sslcommerz/fail/", payments.ssl_fail, name="ssl-fail"),
+    path("payments/sslcommerz/cancel/", payments.ssl_cancel, name="ssl-cancel"),
+    path("payments/sslcommerz/ipn/", payments.ssl_ipn, name="ssl-ipn"),
     path("orders/mine/", views.MyOrdersView.as_view(), name="orders-mine"),
     path("auth/register/", views.RegisterView.as_view(), name="auth-register"),
     path("auth/login/", views.LoginView.as_view(), name="auth-login"),

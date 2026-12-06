@@ -118,15 +118,24 @@ def _totals_html(order: Order) -> str:
     """
 
 
+def _payment_label(order: Order) -> str:
+    if order.payment_method == Order.Payment.SSL:
+        if order.payment_status == Order.PaymentStatus.PAID:
+            return "Paid online (SSLCommerz)"
+        return "Online payment (SSLCommerz)"
+    return "Cash on delivery"
+
+
 def _customer_bodies(order: Order) -> tuple[str, str]:
     first = (order.customer_name or "there").split()[0]
     fulfill = _fulfillment(order)
+    pay = _payment_label(order)
     text = (
         f"Hi {first},\n\n"
         f"Thanks for ordering from Stallo Fried Chicken.\n\n"
         f"Order {order.public_id}\n"
         f"{fulfill}\n"
-        f"Payment: Cash on delivery\n\n"
+        f"Payment: {pay}\n\n"
         f"Items:\n{_lines_text(order)}\n\n"
         f"Items subtotal: {_money(order.subtotal)}\n"
         f"Delivery fee: {_money(order.delivery_fee)}\n"
@@ -143,7 +152,7 @@ def _customer_bodies(order: Order) -> tuple[str, str]:
             <p style="margin:0 0 4px;font-size:12px;color:{_MUTED};text-transform:uppercase;letter-spacing:0.08em">Order</p>
             <p style="margin:0;font-size:18px;font-weight:700;color:{_INK}">{_esc(order.public_id)}</p>
             <p style="margin:10px 0 0;color:{_MUTED}">{_esc(fulfill)}</p>
-            <p style="margin:4px 0 0;color:{_MUTED}">Payment: Cash on delivery</p>
+            <p style="margin:4px 0 0;color:{_MUTED}">Payment: {_esc(pay)}</p>
           </td>
         </tr>
       </table>
@@ -161,6 +170,7 @@ def _customer_bodies(order: Order) -> tuple[str, str]:
 def _company_bodies(order: Order) -> tuple[str, str]:
     fulfill = _fulfillment(order)
     email = (order.email or "").strip() or "Not provided"
+    pay = _payment_label(order)
     text = (
         f"Stallo New Order {order.public_id}\n\n"
         f"Customer: {order.customer_name}\n"
@@ -172,7 +182,7 @@ def _company_bodies(order: Order) -> tuple[str, str]:
         f"Items:\n{_lines_text(order)}\n\n"
         f"Items subtotal: {_money(order.subtotal)}\n"
         f"Delivery fee: {_money(order.delivery_fee)}\n"
-        f"Total: {_money(order.total)} (COD)\n"
+        f"Total: {_money(order.total)} ({pay})\n"
     )
     body = f"""
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:{_CREAM};border-radius:12px;margin:0 0 20px">
@@ -191,7 +201,7 @@ def _company_bodies(order: Order) -> tuple[str, str]:
       <p style="margin:0 0 8px;font-size:12px;color:{_MUTED};text-transform:uppercase;letter-spacing:0.08em">Items</p>
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0">{_lines_html(order)}</table>
       {_totals_html(order)}
-      <p style="margin:16px 0 0;font-size:13px;color:{_MUTED}">Payment: Cash on delivery (COD)</p>
+      <p style="margin:16px 0 0;font-size:13px;color:{_MUTED}">Payment: {_esc(pay)}</p>
     """
     html = _shell("Stallo New Order", body, "Kitchen notify · Stallo Fried Chicken")
     return text, html

@@ -179,7 +179,7 @@ class OutletListView(generics.ListAPIView):
     ],
 )
 class OrderCreateView(APIView):
-    """Place a cash-on-delivery order. Anonymous, rate limited per IP."""
+    """Place an order (cash on delivery or SSLCommerz online). Anonymous, rate limited per IP."""
 
     # Optional login: if a valid token is sent the order is linked to that customer's account.
     authentication_classes = [SoftTokenAuthentication]
@@ -190,10 +190,26 @@ class OrderCreateView(APIView):
         serializer = OrderCreateSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         order = serializer.save()
-        from .emails import send_order_emails
 
-        send_order_emails(order)
-        return Response(OrderReceiptSerializer(order).data, status=status.HTTP_201_CREATED)
+        payment_url = None
+        if order.payment_method == Order.Payment.SSL:
+            from . import sslcommerz
+
+            try:
+                payment_url = sslcommerz.initiate_payment(order)
+            except sslcommerz.SslcommerzError as exc:
+                # Drop the unpaid shell order so the customer can retry cleanly.
+                order.delete()
+                return Response({"payment_method": [exc.message]}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            from .emails import send_order_emails
+
+            send_order_emails(order)
+
+        return Response(
+            OrderReceiptSerializer(order, context={"payment_url": payment_url}).data,
+            status=status.HTTP_201_CREATED,
+        )
 
 
 def _auth_payload(customer):

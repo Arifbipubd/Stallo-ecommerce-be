@@ -290,6 +290,15 @@ DEFAULT_FROM_EMAIL = os.getenv(
 )
 ORDERS_NOTIFY_EMAIL = os.getenv('ORDERS_NOTIFY_EMAIL', 'info@stallofriedchicken.com')
 SITE_PUBLIC_URL = os.getenv('SITE_PUBLIC_URL', 'https://stallofood.com')
+# Public base URL of this API (no trailing slash). Used for SSLCommerz success/fail/cancel/IPN callbacks.
+# Local sandbox: http://localhost:8000 — production IPN needs a publicly reachable HTTPS URL.
+API_PUBLIC_URL = os.getenv('API_PUBLIC_URL', 'http://localhost:8000')
+
+# SSLCommerz online payment. Leave blank to keep checkout COD-only until credentials are set.
+SSLCOMMERZ_STORE_ID = os.getenv('SSLCOMMERZ_STORE_ID', '')
+SSLCOMMERZ_STORE_PASSWD = os.getenv('SSLCOMMERZ_STORE_PASSWD', '')
+# Sandbox hosts when true; live securepay hosts when false. Defaults to sandbox while DEBUG is on.
+SSLCOMMERZ_IS_SANDBOX = env_bool('SSLCOMMERZ_IS_SANDBOX', DEBUG)
 
 # Takeaway pickup scheduling (see core/hours.py for the opening hours).
 PICKUP_LEAD_MINUTES = int(os.getenv('PICKUP_LEAD_MINUTES', '30'))  # earliest pickup, from now

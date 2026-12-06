@@ -61,6 +61,8 @@ class CreateOrderTests(ApiTestBase):
         body = res.json()
         self.assertTrue(body["order_id"].startswith("ST-"))
         self.assertEqual(body["payment_method"], "cod")
+        self.assertEqual(body["payment_status"], "unpaid")
+        self.assertIsNone(body.get("payment_url"))
         self.assertEqual(body["status"], "pending")
         # 2 × 299 + 1 × 160 = 758, plus the ৳80 delivery charge
         self.assertEqual((body["subtotal"], body["delivery_fee"], body["total"]), (758, 80, 838))
@@ -68,6 +70,40 @@ class CreateOrderTests(ApiTestBase):
         order = Order.objects.get(public_id=body["order_id"])
         self.assertEqual(order.phone, "01719517242")
         self.assertEqual(order.items.count(), 2)
+
+    def test_ssl_payment_is_rejected_without_store_credentials(self):
+        res = self.client.post(self.url, self.delivery_payload(payment_method="ssl"), format="json")
+        self.assertEqual(res.status_code, 400, res.content)
+        self.assertIn("payment_method", res.json())
+        self.assertEqual(Order.objects.count(), 0)
+
+    @override_settings(
+        SSLCOMMERZ_STORE_ID="teststore",
+        SSLCOMMERZ_STORE_PASSWD="testpass",
+        SSLCOMMERZ_IS_SANDBOX=True,
+        API_PUBLIC_URL="http://localhost:8000",
+        SITE_PUBLIC_URL="http://localhost:3000",
+    )
+    @patch("core.sslcommerz.urllib.request.urlopen")
+    def test_ssl_payment_returns_gateway_url(self, mock_urlopen):
+        import io
+        import json
+
+        payload = json.dumps(
+            {"status": "SUCCESS", "sessionkey": "sess-1", "GatewayPageURL": "https://sandbox.sslcommerz.com/pay"}
+        ).encode()
+        mock_resp = io.BytesIO(payload)
+        mock_resp.status = 200
+        mock_urlopen.return_value.__enter__.return_value = mock_resp
+
+        res = self.client.post(self.url, self.delivery_payload(payment_method="ssl"), format="json")
+        self.assertEqual(res.status_code, 201, res.content)
+        body = res.json()
+        self.assertEqual(body["payment_method"], "ssl")
+        self.assertEqual(body["payment_status"], "unpaid")
+        self.assertEqual(body["payment_url"], "https://sandbox.sslcommerz.com/pay")
+        order = Order.objects.get(public_id=body["order_id"])
+        self.assertEqual(order.ssl_sessionkey, "sess-1")
 
     def test_prices_come_from_the_server_not_the_client(self):
         payload = self.delivery_payload(items=[{"id": "garlic-wings", "qty": 1, "price": 1, "unit_price": 1}], total=1)

@@ -281,7 +281,9 @@ class AdminDashboardView(APIView):
                 "revenue_change_pct": _pct_change(revenue_today, revenue_yesterday),
                 "orders_change_pct": _pct_change(orders_today_count, orders_yesterday),
                 "active_change_pct": _pct_change(active_orders, active_yesterday),
-                "pending_orders": status_counts.get(Order.Status.PENDING, 0),
+                "pending_orders": Order.objects.filter(status=Order.Status.PENDING)
+                .exclude(payment_method=Order.Payment.SSL, payment_status=Order.PaymentStatus.UNPAID)
+                .count(),
                 "confirmed_orders": status_counts.get(Order.Status.CONFIRMED, 0),
                 "preparing_orders": status_counts.get(Order.Status.PREPARING, 0),
                 "out_for_delivery": status_counts.get(Order.Status.OUT_FOR_DELIVERY, 0),
@@ -342,6 +344,7 @@ class AdminOrderSerializer(serializers.ModelSerializer):
             "status",
             "mode",
             "payment_method",
+            "payment_status",
             "customer_name",
             "phone",
             "email",
@@ -437,7 +440,11 @@ class AdminOrderAlertsView(APIView):
     permission_classes = [IsStaff]
 
     def get(self, request):
-        pending_qs = Order.objects.filter(status=Order.Status.PENDING)
+        # Hide online orders still waiting on SSLCommerz so the kitchen is not called early.
+        pending_qs = Order.objects.filter(status=Order.Status.PENDING).exclude(
+            payment_method=Order.Payment.SSL,
+            payment_status=Order.PaymentStatus.UNPAID,
+        )
         pending_total = pending_qs.count()
         orders = pending_qs.prefetch_related("items__menu_item").order_by("-created_at")[:15]
         results = []
@@ -727,6 +734,8 @@ class AdminMenuDetailView(APIView):
         serializer = AdminMenuItemWriteSerializer(item, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        # Re-read with category/offer so the list payload isn't stale after a change.
+        item = self.get_object(slug) or item
         return Response(AdminMenuItemSerializer(item, context={"request": request}).data)
 
     def delete(self, request, slug: str):
