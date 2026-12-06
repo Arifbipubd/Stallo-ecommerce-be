@@ -984,7 +984,11 @@ class PickupTimeTests(ApiTestBase):
         self.assertEqual(self.book(now, at_dhaka(18, 22)).status_code, 400)  # closing time itself
         self.assertEqual(self.book(now, at_dhaka(18, 21, 45)).status_code, 201)  # last slot
         self.assertEqual(self.book(at_dhaka(18, 7), at_dhaka(18, 9, 45)).status_code, 400)  # before opening
-        self.assertEqual(self.book(at_dhaka(18, 7), at_dhaka(18, 10)).status_code, 201)  # opening time
+        # Ordering itself is blocked while closed — even for a later pickup slot.
+        closed_book = self.book(at_dhaka(18, 7), at_dhaka(18, 10))
+        self.assertEqual(closed_book.status_code, 400)
+        self.assertIn("closed", str(closed_book.json()).lower())
+        self.assertEqual(self.book(at_dhaka(18, 10), at_dhaka(18, 10, 30)).status_code, 201)  # open
         self.assertEqual(self.book(at_dhaka(20, 14), at_dhaka(20, 22, 45)).status_code, 201)  # Friday is later
 
     def test_garbage_is_rejected(self):

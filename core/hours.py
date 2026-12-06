@@ -50,6 +50,25 @@ def is_open_now(now: datetime | None = None) -> bool:
     return _at(now.date(), OPENS) <= now <= _at(now.date(), _closes(now.date()))
 
 
+def next_open_label(now: datetime | None = None) -> str:
+    """Human-readable next opening time, e.g. '10:00 am' or 'tomorrow at 10:00 am'."""
+    now = timezone.localtime(now or timezone.now())
+    if is_open_now(now):
+        return format_time(_at(now.date(), OPENS))
+    opens_today = _at(now.date(), OPENS)
+    if now < opens_today:
+        return format_time(opens_today)
+    tomorrow = now.date() + timedelta(days=1)
+    return f"tomorrow at {format_time(_at(tomorrow, OPENS))}"
+
+
+def closed_order_message(now: datetime | None = None) -> str:
+    return (
+        f"We're closed right now. You can place an order when our outlets open "
+        f"({next_open_label(now)})."
+    )
+
+
 def pickup_days(now: datetime | None = None) -> list[dict]:
     """Every pickup time the customer can choose, grouped by day. Days with none left are left out."""
     now = timezone.localtime(now or timezone.now())

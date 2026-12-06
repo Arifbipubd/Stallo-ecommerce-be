@@ -126,7 +126,12 @@ class AddOnsView(generics.ListAPIView):
 @api_view(["GET"])
 def pickup_slots(request):
     return Response(
-        {"open_now": hours.is_open_now(), "lead_minutes": settings.PICKUP_LEAD_MINUTES, "days": hours.pickup_days()}
+        {
+            "open_now": hours.is_open_now(),
+            "opens_at": hours.next_open_label(),
+            "lead_minutes": settings.PICKUP_LEAD_MINUTES,
+            "days": hours.pickup_days(),
+        }
     )
 
 

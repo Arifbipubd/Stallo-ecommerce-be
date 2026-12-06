@@ -71,6 +71,7 @@ class PickupDaySerializer(serializers.Serializer):
 
 class PickupSlotsSerializer(serializers.Serializer):
     open_now = serializers.BooleanField(help_text="False when the outlets are closed, so 'as soon as possible' is not on offer.")
+    opens_at = serializers.CharField(required=False, help_text="Next opening time label when closed.")
     lead_minutes = serializers.IntegerField(help_text="Earliest pickup is this many minutes from now.")
     days = PickupDaySerializer(many=True)
 
@@ -141,6 +142,8 @@ class OrderCreateSerializer(serializers.Serializer):
         return [{"menu_item": found[slug], "qty": qty} for slug, qty in merged.items()]
 
     def validate(self, attrs):
+        if not hours.is_open_now():
+            raise serializers.ValidationError(hours.closed_order_message())
         mode = attrs["mode"]
         if mode == Order.Mode.DELIVERY:
             if len(attrs.get("address", "").strip()) < 8:

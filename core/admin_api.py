@@ -11,7 +11,7 @@ import json
 
 from django.contrib.auth import authenticate
 from django.db.models import Count, Q, Sum
-from django.db.models.functions import TruncDate
+from django.db.models.functions import ExtractHour, TruncDate
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework import generics, permissions, serializers, status
@@ -157,6 +157,24 @@ class AdminDashboardView(APIView):
         completed_today = completed_today_qs.count()
         avg_ticket = int(round(revenue_today / completed_today)) if completed_today else 0
 
+        yesterday = today - timedelta(days=1)
+        yesterday_qs = orders.filter(created_at__date=yesterday)
+        revenue_yesterday = int(
+            orders.filter(status=Order.Status.COMPLETED, updated_at__date=yesterday).aggregate(s=Sum("total"))["s"]
+            or 0
+        )
+        orders_yesterday = yesterday_qs.count()
+        active_orders = active_qs.count()
+        # Snapshot proxy: open tickets placed that day (still open now for today; still open for yesterday).
+        active_yesterday = (
+            yesterday_qs.exclude(status__in=[Order.Status.COMPLETED, Order.Status.CANCELLED]).count()
+        )
+
+        def _pct_change(current: int, previous: int) -> float:
+            if previous <= 0:
+                return 100.0 if current > 0 else 0.0
+            return round(((current - previous) / previous) * 100, 1)
+
         daily_rows = (
             orders.filter(created_at__date__gte=week_ago)
             .exclude(status=Order.Status.CANCELLED)
@@ -192,11 +210,76 @@ class AdminDashboardView(APIView):
             for name in sorted(seller_qty, key=lambda n: seller_qty[n], reverse=True)[:5]
         ]
 
+        def _peak_hour(qs):
+            row = (
+                qs.exclude(status=Order.Status.CANCELLED)
+                .annotate(hour=ExtractHour("created_at"))
+                .values("hour")
+                .annotate(c=Count("id"))
+                .order_by("-c", "hour")
+                .first()
+            )
+            if not row or row["hour"] is None:
+                return None
+            h = int(row["hour"])
+            suffix = "AM" if h < 12 else "PM"
+            hour12 = h % 12 or 12
+            return f"{hour12}:00 {suffix}"
+
+        def _mode_revenue(qs):
+            rows = {
+                row["mode"]: int(row["s"] or 0)
+                for row in qs.values("mode").annotate(s=Sum("total"))
+            }
+            delivery = rows.get(Order.Mode.DELIVERY, 0)
+            takeaway = rows.get(Order.Mode.TAKEAWAY, 0)
+            return delivery, takeaway
+
+        week_completed_qs = orders.filter(
+            status=Order.Status.COMPLETED,
+            updated_at__date__gte=week_ago,
+            updated_at__date__lte=today,
+        )
+        revenue_week = int(week_completed_qs.aggregate(s=Sum("total"))["s"] or 0)
+        completed_week = week_completed_qs.count()
+        avg_ticket_week = int(round(revenue_week / completed_week)) if completed_week else 0
+        delivery_rev_today, takeaway_rev_today = _mode_revenue(completed_today_qs)
+        delivery_rev_week, takeaway_rev_week = _mode_revenue(week_completed_qs)
+        week_placed_qs = orders.filter(created_at__date__gte=week_ago, created_at__date__lte=today)
+
+        recent_orders = []
+        for order in orders.prefetch_related("items").order_by("-created_at")[:8]:
+            items = list(order.items.all())
+            if len(items) == 1:
+                item_label = items[0].name
+            elif items:
+                item_label = f"{items[0].name} +{len(items) - 1}"
+            else:
+                item_label = "Items"
+            recent_orders.append(
+                {
+                    "order_id": order.public_id,
+                    "customer_name": order.customer_name,
+                    "item_label": item_label,
+                    "total": order.total,
+                    "status": order.status,
+                    "created_at": order.created_at,
+                }
+            )
+
+        orders_today_count = today_qs.count()
+        orders_total = orders.count()
+
         return Response(
             {
-                "orders_today": today_qs.count(),
+                "orders_today": orders_today_count,
+                "orders_total": orders_total,
                 "revenue_today": revenue_today,
                 "avg_ticket_today": avg_ticket,
+                "active_orders": active_orders,
+                "revenue_change_pct": _pct_change(int(revenue_today), revenue_yesterday),
+                "orders_change_pct": _pct_change(orders_today_count, orders_yesterday),
+                "active_change_pct": _pct_change(active_orders, active_yesterday),
                 "pending_orders": status_counts.get(Order.Status.PENDING, 0),
                 "confirmed_orders": status_counts.get(Order.Status.CONFIRMED, 0),
                 "preparing_orders": status_counts.get(Order.Status.PREPARING, 0),
@@ -213,6 +296,25 @@ class AdminDashboardView(APIView):
                 "outlets": Outlet.objects.filter(is_active=True).count(),
                 "trend": trend,
                 "top_sellers": top_sellers,
+                "recent_orders": recent_orders,
+                "pos": {
+                    "today": {
+                        "bills": completed_today,
+                        "avg_value": avg_ticket,
+                        "peak_hour": _peak_hour(today_qs),
+                        "total_payment": int(revenue_today),
+                        "delivery_revenue": delivery_rev_today,
+                        "takeaway_revenue": takeaway_rev_today,
+                    },
+                    "week": {
+                        "bills": completed_week,
+                        "avg_value": avg_ticket_week,
+                        "peak_hour": _peak_hour(week_placed_qs),
+                        "total_payment": revenue_week,
+                        "delivery_revenue": delivery_rev_week,
+                        "takeaway_revenue": takeaway_rev_week,
+                    },
+                },
             }
         )
 
@@ -330,11 +432,9 @@ class AdminOrderAlertsView(APIView):
     permission_classes = [IsStaff]
 
     def get(self, request):
-        orders = (
-            Order.objects.filter(status=Order.Status.PENDING)
-            .prefetch_related("items__menu_item")
-            .order_by("-created_at")[:15]
-        )
+        pending_qs = Order.objects.filter(status=Order.Status.PENDING)
+        pending_total = pending_qs.count()
+        orders = pending_qs.prefetch_related("items__menu_item").order_by("-created_at")[:15]
         results = []
         for order in orders:
             items = list(order.items.all())
@@ -362,7 +462,7 @@ class AdminOrderAlertsView(APIView):
                     "image": image,
                 }
             )
-        return Response({"count": len(results), "results": results})
+        return Response({"count": pending_total, "results": results})
 
 
 @extend_schema(tags=["Admin"], request=AdminOrderStatusSerializer, responses={200: AdminOrderSerializer})
