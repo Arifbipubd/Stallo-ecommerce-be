@@ -138,7 +138,9 @@ class AdminDashboardView(APIView):
         orders = Order.objects.all()
         # Placed today (Dhaka calendar day).
         today_qs = orders.filter(created_at__date=today)
-        # Completed today — staff often finish yesterday's tickets today; that is today's revenue.
+        # Sales = non-cancelled orders placed in the period (COD counted when the ticket is taken).
+        today_sales_qs = today_qs.exclude(status=Order.Status.CANCELLED)
+        # Completed today — used for kitchen completion counts / top sellers.
         completed_today_qs = orders.filter(status=Order.Status.COMPLETED, updated_at__date=today)
         active_qs = orders.exclude(status__in=[Order.Status.COMPLETED, Order.Status.CANCELLED])
 
@@ -149,19 +151,18 @@ class AdminDashboardView(APIView):
             row["status"]: row["c"] for row in today_qs.values("status").annotate(c=Count("id"))
         }
         today_by_mode = {
-            row["mode"]: row["c"]
-            for row in today_qs.exclude(status=Order.Status.CANCELLED).values("mode").annotate(c=Count("id"))
+            row["mode"]: row["c"] for row in today_sales_qs.values("mode").annotate(c=Count("id"))
         }
 
-        revenue_today = completed_today_qs.aggregate(s=Sum("total"))["s"] or 0
+        revenue_today = int(today_sales_qs.aggregate(s=Sum("total"))["s"] or 0)
+        sales_today = today_sales_qs.count()
         completed_today = completed_today_qs.count()
-        avg_ticket = int(round(revenue_today / completed_today)) if completed_today else 0
+        avg_ticket = int(round(revenue_today / sales_today)) if sales_today else 0
 
         yesterday = today - timedelta(days=1)
         yesterday_qs = orders.filter(created_at__date=yesterday)
         revenue_yesterday = int(
-            orders.filter(status=Order.Status.COMPLETED, updated_at__date=yesterday).aggregate(s=Sum("total"))["s"]
-            or 0
+            yesterday_qs.exclude(status=Order.Status.CANCELLED).aggregate(s=Sum("total"))["s"] or 0
         )
         orders_yesterday = yesterday_qs.count()
         active_orders = active_qs.count()
@@ -235,17 +236,13 @@ class AdminDashboardView(APIView):
             takeaway = rows.get(Order.Mode.TAKEAWAY, 0)
             return delivery, takeaway
 
-        week_completed_qs = orders.filter(
-            status=Order.Status.COMPLETED,
-            updated_at__date__gte=week_ago,
-            updated_at__date__lte=today,
-        )
-        revenue_week = int(week_completed_qs.aggregate(s=Sum("total"))["s"] or 0)
-        completed_week = week_completed_qs.count()
-        avg_ticket_week = int(round(revenue_week / completed_week)) if completed_week else 0
-        delivery_rev_today, takeaway_rev_today = _mode_revenue(completed_today_qs)
-        delivery_rev_week, takeaway_rev_week = _mode_revenue(week_completed_qs)
         week_placed_qs = orders.filter(created_at__date__gte=week_ago, created_at__date__lte=today)
+        week_sales_qs = week_placed_qs.exclude(status=Order.Status.CANCELLED)
+        revenue_week = int(week_sales_qs.aggregate(s=Sum("total"))["s"] or 0)
+        sales_week = week_sales_qs.count()
+        avg_ticket_week = int(round(revenue_week / sales_week)) if sales_week else 0
+        delivery_rev_today, takeaway_rev_today = _mode_revenue(today_sales_qs)
+        delivery_rev_week, takeaway_rev_week = _mode_revenue(week_sales_qs)
 
         recent_orders = []
         for order in orders.prefetch_related("items").order_by("-created_at")[:8]:
@@ -269,15 +266,19 @@ class AdminDashboardView(APIView):
 
         orders_today_count = today_qs.count()
         orders_total = orders.count()
+        revenue_total = int(
+            orders.exclude(status=Order.Status.CANCELLED).aggregate(s=Sum("total"))["s"] or 0
+        )
 
         return Response(
             {
                 "orders_today": orders_today_count,
                 "orders_total": orders_total,
                 "revenue_today": revenue_today,
+                "revenue_total": revenue_total,
                 "avg_ticket_today": avg_ticket,
                 "active_orders": active_orders,
-                "revenue_change_pct": _pct_change(int(revenue_today), revenue_yesterday),
+                "revenue_change_pct": _pct_change(revenue_today, revenue_yesterday),
                 "orders_change_pct": _pct_change(orders_today_count, orders_yesterday),
                 "active_change_pct": _pct_change(active_orders, active_yesterday),
                 "pending_orders": status_counts.get(Order.Status.PENDING, 0),
@@ -299,15 +300,15 @@ class AdminDashboardView(APIView):
                 "recent_orders": recent_orders,
                 "pos": {
                     "today": {
-                        "bills": completed_today,
+                        "bills": sales_today,
                         "avg_value": avg_ticket,
                         "peak_hour": _peak_hour(today_qs),
-                        "total_payment": int(revenue_today),
+                        "total_payment": revenue_today,
                         "delivery_revenue": delivery_rev_today,
                         "takeaway_revenue": takeaway_rev_today,
                     },
                     "week": {
-                        "bills": completed_week,
+                        "bills": sales_week,
                         "avg_value": avg_ticket_week,
                         "peak_hour": _peak_hour(week_placed_qs),
                         "total_payment": revenue_week,
