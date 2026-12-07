@@ -58,8 +58,9 @@ nano .env
   and `ADMIN_DOMAIN=admin.13-250-10-20.sslip.io`.
   sslip.io is a free service that turns such a name back into the IP, which is enough for a real HTTPS certificate.
   If the certificate is refused (shared rate limit), wait an hour and retry, or use a real domain.
-- **With a domain (Stallo Food):** create three DNS **A records** pointing at the Elastic IP:
+- **With a domain (Stallo Food):** create DNS **A records** pointing at the Elastic IP:
   - `stallofood.com` → `SITE_DOMAIN`
+  - `www.stallofood.com` → same IP (Facebook / ads often open `www`; Caddy redirects to the apex host)
   - `api.stallofood.com` → `API_DOMAIN`
   - `admin.stallofood.com` → `ADMIN_DOMAIN`
 - `DJANGO_SECRET_KEY`: run `openssl rand -hex 32` and paste the result.
