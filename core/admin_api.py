@@ -36,9 +36,11 @@ from .models import (
     Order,
     OrderItem,
     Outlet,
+    PanelActivity,
     TodaysOffer,
     clean_weekdays,
     log_order_activity,
+    log_panel_activity,
     make_unique_slug,
 )
 
@@ -104,6 +106,11 @@ def require_admin_or_above(request) -> None:
 def require_superuser(request) -> None:
     if not request.user.is_superuser:
         raise PermissionDenied("Only a superuser can manage panel users.")
+
+
+def _client_ip(request) -> str:
+    forwarded = (request.META.get("HTTP_X_FORWARDED_FOR") or "").split(",")[0].strip()
+    return forwarded or (request.META.get("REMOTE_ADDR") or "")[:64]
 
 
 def _admin_search(qs, request, fields: list[str]):
@@ -173,7 +180,14 @@ class StaffLoginView(APIView):
     def post(self, request):
         serializer = StaffLoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        return Response(_staff_payload(serializer.validated_data["user"]))
+        user = serializer.validated_data["user"]
+        log_panel_activity(
+            action=PanelActivity.Action.LOGIN,
+            actor_username=user.get_username(),
+            message=f"{user.get_username()} logged in",
+            ip_address=_client_ip(request),
+        )
+        return Response(_staff_payload(user))
 
 
 @extend_schema(tags=["Admin"], responses={200: StaffAuthResponseSerializer})
@@ -189,7 +203,14 @@ class StaffLogoutView(APIView):
     permission_classes = [IsStaff]
 
     def post(self, request):
+        username = request.user.get_username()
         Token.objects.filter(user=request.user).delete()
+        log_panel_activity(
+            action=PanelActivity.Action.LOGOUT,
+            actor_username=username,
+            message=f"{username} logged out",
+            ip_address=_client_ip(request),
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -218,6 +239,12 @@ class StaffChangePasswordView(APIView):
         # Keep this session: rotate token instead of wiping all.
         Token.objects.filter(user=user).delete()
         token = Token.objects.create(user=user)
+        log_panel_activity(
+            action=PanelActivity.Action.PASSWORD_CHANGE,
+            actor_username=user.get_username(),
+            message=f"{user.get_username()} changed their password",
+            ip_address=_client_ip(request),
+        )
         return Response({"token": token.key}, status=status.HTTP_200_OK)
 
 
@@ -1317,6 +1344,14 @@ class AdminPanelUserListView(APIView):
             is_staff=True,
         )
         _assign_panel_role(user, data["role"])
+        actor = request.user.get_username()
+        log_panel_activity(
+            action=PanelActivity.Action.USER_CREATE,
+            actor_username=actor,
+            target_username=user.username,
+            message=f"{actor} created {data['role']} user {user.username}",
+            ip_address=_client_ip(request),
+        )
         return Response(_panel_user_row(user), status=status.HTTP_201_CREATED)
 
 
@@ -1349,9 +1384,25 @@ class AdminPanelUserDetailView(APIView):
         user.save()
         if "role" in data:
             _assign_panel_role(user, data["role"])
+        actor = request.user.get_username()
         # Force re-login after a password reset.
         if password:
             Token.objects.filter(user=user).delete()
+            log_panel_activity(
+                action=PanelActivity.Action.PASSWORD_RESET,
+                actor_username=actor,
+                target_username=user.username,
+                message=f"{actor} reset password for {user.username}",
+                ip_address=_client_ip(request),
+            )
+        else:
+            log_panel_activity(
+                action=PanelActivity.Action.USER_UPDATE,
+                actor_username=actor,
+                target_username=user.username,
+                message=f"{actor} updated user {user.username}",
+                ip_address=_client_ip(request),
+            )
         return Response(_panel_user_row(user))
 
     def delete(self, request, user_id: int):
@@ -1361,5 +1412,56 @@ class AdminPanelUserDetailView(APIView):
             return Response({"detail": "User not found."}, status=status.HTTP_404_NOT_FOUND)
         if user.is_superuser or user.pk == request.user.pk:
             return Response({"detail": "Cannot delete this user."}, status=status.HTTP_400_BAD_REQUEST)
+        username = user.username
+        actor = request.user.get_username()
         user.delete()
+        log_panel_activity(
+            action=PanelActivity.Action.USER_DELETE,
+            actor_username=actor,
+            target_username=username,
+            message=f"{actor} deleted user {username}",
+            ip_address=_client_ip(request),
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class IsSuperuserOnly(permissions.BasePermission):
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(user and user.is_authenticated and user.is_active and user.is_staff and user.is_superuser)
+
+
+@extend_schema(tags=["Admin"])
+class AdminPanelActivityListView(APIView):
+    """Superuser-only audit log of panel logins and user admin actions."""
+
+    permission_classes = [IsSuperuserOnly]
+
+    def get(self, request):
+        qs = PanelActivity.objects.all()
+        action = (request.query_params.get("action") or "").strip()
+        if action:
+            qs = qs.filter(action=action)
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(actor_username__icontains=q)
+                | Q(target_username__icontains=q)
+                | Q(message__icontains=q)
+            )
+        paginator = AdminPagination()
+        page = paginator.paginate_queryset(list(qs), request, view=self)
+        rows = [
+            {
+                "id": row.pk,
+                "action": row.action,
+                "action_label": row.get_action_display(),
+                "actor_username": row.actor_username,
+                "target_username": row.target_username,
+                "message": row.message,
+                "ip_address": row.ip_address,
+                "created_at": row.created_at,
+            }
+            for row in page
+        ]
+        return paginator.get_paginated_response(rows)

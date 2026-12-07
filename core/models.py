@@ -449,3 +449,47 @@ def log_order_activity(
         message=message,
         actor=(actor or "").strip()[:120],
     )
+
+
+class PanelActivity(models.Model):
+    """Audit trail of panel user actions (login, logout, password, user admin)."""
+
+    class Action(models.TextChoices):
+        LOGIN = "login", "Logged in"
+        LOGOUT = "logout", "Logged out"
+        PASSWORD_CHANGE = "password_change", "Changed own password"
+        PASSWORD_RESET = "password_reset", "Reset another user's password"
+        USER_CREATE = "user_create", "Created user"
+        USER_UPDATE = "user_update", "Updated user"
+        USER_DELETE = "user_delete", "Deleted user"
+
+    action = models.CharField(max_length=32, choices=Action.choices)
+    actor_username = models.CharField(max_length=150, blank=True, default="")
+    target_username = models.CharField(max_length=150, blank=True, default="")
+    message = models.CharField(max_length=240)
+    ip_address = models.CharField(max_length=64, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name_plural = "panel activities"
+
+    def __str__(self):
+        return f"{self.actor_username}: {self.message}"
+
+
+def log_panel_activity(
+    *,
+    action: str,
+    message: str,
+    actor_username: str = "",
+    target_username: str = "",
+    ip_address: str = "",
+) -> PanelActivity:
+    return PanelActivity.objects.create(
+        action=action,
+        actor_username=(actor_username or "").strip()[:150],
+        target_username=(target_username or "").strip()[:150],
+        message=(message or "").strip()[:240],
+        ip_address=(ip_address or "").strip()[:64],
+    )

@@ -46,4 +46,5 @@ urlpatterns = [
     path("admin/customers/<str:phone>/", admin_api.AdminCustomerDetailView.as_view(), name="admin-customer-detail"),
     path("admin/users/", admin_api.AdminPanelUserListView.as_view(), name="admin-users"),
     path("admin/users/<int:user_id>/", admin_api.AdminPanelUserDetailView.as_view(), name="admin-user-detail"),
+    path("admin/activity/", admin_api.AdminPanelActivityListView.as_view(), name="admin-activity"),
 ]
