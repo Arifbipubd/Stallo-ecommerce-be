@@ -27,6 +27,7 @@ urlpatterns = [
     path("admin/auth/login/", admin_api.StaffLoginView.as_view(), name="admin-login"),
     path("admin/auth/me/", admin_api.StaffMeView.as_view(), name="admin-me"),
     path("admin/auth/logout/", admin_api.StaffLogoutView.as_view(), name="admin-logout"),
+    path("admin/auth/password/", admin_api.StaffChangePasswordView.as_view(), name="admin-password"),
     path("admin/dashboard/", admin_api.AdminDashboardView.as_view(), name="admin-dashboard"),
     path("admin/orders/", admin_api.AdminOrderListView.as_view(), name="admin-orders"),
     path("admin/orders/alerts/", admin_api.AdminOrderAlertsView.as_view(), name="admin-order-alerts"),

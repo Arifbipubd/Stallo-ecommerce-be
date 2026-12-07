@@ -193,6 +193,34 @@ class StaffLogoutView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class StaffChangePasswordSerializer(serializers.Serializer):
+    current_password = serializers.CharField(write_only=True, trim_whitespace=False)
+    new_password = serializers.CharField(min_length=6, max_length=128, write_only=True, trim_whitespace=False)
+
+    def validate_current_password(self, value):
+        if not self.context["request"].user.check_password(value):
+            raise serializers.ValidationError("That isn't your current password.")
+        return value
+
+
+@extend_schema(tags=["Admin"], request=StaffChangePasswordSerializer, responses={204: None})
+class StaffChangePasswordView(APIView):
+    """Logged-in panel user (including superuser) changes their own password."""
+
+    permission_classes = [IsStaff]
+
+    def post(self, request):
+        serializer = StaffChangePasswordSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        user = request.user
+        user.set_password(serializer.validated_data["new_password"])
+        user.save(update_fields=["password"])
+        # Keep this session: rotate token instead of wiping all.
+        Token.objects.filter(user=user).delete()
+        token = Token.objects.create(user=user)
+        return Response({"token": token.key}, status=status.HTTP_200_OK)
+
+
 # --- dashboard ---------------------------------------------------------------
 
 @extend_schema(tags=["Admin"])
