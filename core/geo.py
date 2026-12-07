@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -24,6 +25,22 @@ logger = logging.getLogger(__name__)
 _EARTH_KM = 6371.0
 _GEOCODE_CACHE_TTL = 60 * 60 * 24  # 24h
 _NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
+
+# Floor / office noise OSM almost never knows; strip so "Mirpur-10" etc. can match.
+_FLOOR_RE = re.compile(
+    r"(?i)\b("
+    r"\d+(?:st|nd|rd|th)?\s*floor|floor\s*\d+|level\s*\d+|l\d+|"
+    r"apt\.?\s*\d+|apartment\s*\d+|suite\s*\d+|room\s*\d+|"
+    r"operation\s+hub"
+    r")\b[,\s]*"
+)
+_AREA_RE = re.compile(
+    r"(?i)\b("
+    r"mirpur[-\s]?\d+|dhanmondi|gulshan[-\s]?\d*|banani|uttara|mohammadpur|"
+    r"mogbazar|khilgaon|aftab\s*nagar|bosila|lalmatia|shyamoli|farmgate|"
+    r"badda|motijheel|wari|old\s+dhaka|bashundhara|tejturi\s*bazar"
+    r")\b"
+)
 
 
 class LatLng(NamedTuple):
@@ -45,22 +62,60 @@ def delivery_radius_km() -> float:
     return float(getattr(settings, "DELIVERY_RADIUS_KM", 3))
 
 
-def geocode_address(address: str) -> LatLng | None:
-    """
-    Resolve a free-text address to coordinates via OpenStreetMap Nominatim.
-    Returns None when the address cannot be found or the service is unreachable.
-    """
-    query = (address or "").strip()
-    if len(query) < 8:
-        return None
+def _with_dhaka(q: str) -> str:
+    lower = q.lower()
+    if "bangladesh" in lower:
+        return q
+    if "dhaka" in lower:
+        return f"{q}, Bangladesh"
+    return f"{q}, Dhaka, Bangladesh"
 
-    cache_key = f"geocode:v1:{query.lower()}"
-    cached = cache.get(cache_key)
-    if cached is not None:
-        if cached == "":
-            return None
-        return LatLng(float(cached["lat"]), float(cached["lng"]))
 
+def _geocode_candidates(address: str) -> list[str]:
+    """
+    Build fallback queries. OSM often misses building/company names but knows areas
+    like Mirpur-10 — so we strip floors and retry with simpler / area-only forms.
+    """
+    raw = re.sub(r"\s+", " ", (address or "").strip())
+    cleaned = _FLOOR_RE.sub("", raw)
+    cleaned = re.sub(r"\s*,\s*,+", ", ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,")
+
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(q: str) -> None:
+        q = re.sub(r"\s+", " ", q).strip(" ,")
+        if len(q) < 5:
+            return
+        key = q.lower()
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(q)
+
+    # Prefer simpler queries first — OSM rarely knows floors / office names.
+    area = _AREA_RE.search(cleaned or raw)
+    if area:
+        add(_with_dhaka(area.group(0)))
+
+    parts = [p.strip() for p in cleaned.split(",") if p.strip()]
+    if len(parts) >= 2:
+        add(_with_dhaka(parts[-1]))
+        add(_with_dhaka(", ".join(parts[-2:])))
+    elif len(parts) == 1:
+        add(_with_dhaka(parts[0]))
+
+    if cleaned and cleaned.lower() != raw.lower():
+        add(_with_dhaka(cleaned))
+        add(cleaned)
+    add(_with_dhaka(raw))
+    add(raw)
+
+    return out[:6]
+
+
+def _nominatim_search(query: str) -> LatLng | None:
     params = urllib.parse.urlencode(
         {
             "q": query,
@@ -86,12 +141,39 @@ def geocode_address(address: str) -> LatLng | None:
         return None
 
     if not data:
-        cache.set(cache_key, "", _GEOCODE_CACHE_TTL)
+        return None
+    try:
+        return LatLng(float(data[0]["lat"]), float(data[0]["lon"]))
+    except (KeyError, TypeError, ValueError):
         return None
 
-    try:
-        point = LatLng(float(data[0]["lat"]), float(data[0]["lon"]))
-    except (KeyError, TypeError, ValueError):
+
+def geocode_address(address: str) -> LatLng | None:
+    """
+    Resolve a free-text address to coordinates via OpenStreetMap Nominatim.
+    Tries cleaned / area fallbacks when the full building string is unknown.
+    Returns None when nothing can be found or the service is unreachable.
+    """
+    query = (address or "").strip()
+    if len(query) < 8:
+        return None
+
+    cache_key = f"geocode:v2:{query.lower()}"
+    cached = cache.get(cache_key)
+    if cached is not None:
+        if cached == "":
+            return None
+        return LatLng(float(cached["lat"]), float(cached["lng"]))
+
+    point = None
+    for candidate in _geocode_candidates(query):
+        point = _nominatim_search(candidate)
+        if point is not None:
+            logger.info("Geocoded %r via %r", query[:60], candidate[:60])
+            break
+
+    if point is None:
+        cache.set(cache_key, "", _GEOCODE_CACHE_TTL)
         return None
 
     cache.set(cache_key, {"lat": point.lat, "lng": point.lng}, _GEOCODE_CACHE_TTL)
