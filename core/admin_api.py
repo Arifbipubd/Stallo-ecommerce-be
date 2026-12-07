@@ -1315,11 +1315,15 @@ class AdminPanelUserDetailView(APIView):
             user.last_name = data["last_name"]
         if "is_active" in data:
             user.is_active = data["is_active"]
-        if data.get("password"):
-            user.set_password(data["password"])
+        password = (data.get("password") or "").strip()
+        if password:
+            user.set_password(password)
         user.save()
         if "role" in data:
             _assign_panel_role(user, data["role"])
+        # Force re-login after a password reset.
+        if password:
+            Token.objects.filter(user=user).delete()
         return Response(_panel_user_row(user))
 
     def delete(self, request, user_id: int):
