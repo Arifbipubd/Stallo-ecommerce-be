@@ -1,4 +1,5 @@
 # Stallo on one server: storefront, admin panel, API, and Caddy (HTTPS, automatic certificates).
+# Optional: a dev copy on dev.stallofood.com with its own database.
 #
 # Expects the three repos side by side:
 #   stallo/
@@ -9,6 +10,7 @@
 # Run from this folder:   docker compose up -d --build
 # Settings come from deploy/.env (copy .env.example). See DEPLOY.md.
 services:
+  # ============ PRODUCTION ============
   api:
     build:
       context: ..
@@ -71,6 +73,66 @@ services:
       - "3001"
     restart: unless-stopped
 
+  # ============ DEV (optional — set DEV_SITE_DOMAIN in .env to enable) ============
+  dev-api:
+    build:
+      context: ..
+    image: stallo-backend:dev
+    profiles: ["dev"]
+    environment:
+      DJANGO_SECRET_KEY: ${DEV_SECRET_KEY:-${DJANGO_SECRET_KEY}}
+      DJANGO_DEBUG: "True"
+      DJANGO_ALLOWED_HOSTS: ${DEV_API_DOMAIN:-api.dev.stallofood.com},localhost,127.0.0.1
+      CORS_ALLOWED_ORIGINS: https://${DEV_SITE_DOMAIN:-dev.stallofood.com},https://${DEV_ADMIN_DOMAIN:-admin.dev.stallofood.com}
+      CSRF_TRUSTED_ORIGINS: https://${DEV_API_DOMAIN:-api.dev.stallofood.com},https://${DEV_ADMIN_DOMAIN:-admin.dev.stallofood.com}
+      DJANGO_BEHIND_PROXY: "True"
+      DJANGO_SUPERUSER_USERNAME: ${DJANGO_SUPERUSER_USERNAME:-admin}
+      DJANGO_SUPERUSER_PASSWORD: ${DJANGO_SUPERUSER_PASSWORD:-}
+      DELIVERY_FEE: ${DELIVERY_FEE:-80}
+      PICKUP_LEAD_MINUTES: ${PICKUP_LEAD_MINUTES:-30}
+      ORDER_THROTTLE_RATE: 100/hour
+      AUTH_THROTTLE_RATE: 100/hour
+      AWS_STORAGE_BUCKET_NAME: ${AWS_STORAGE_BUCKET_NAME:-}
+      AWS_S3_REGION_NAME: ${AWS_S3_REGION_NAME:-}
+      AWS_S3_CUSTOM_DOMAIN: ${AWS_S3_CUSTOM_DOMAIN:-}
+      USE_SES: ""
+      ORDERS_NOTIFY_EMAIL: ""
+      SITE_PUBLIC_URL: https://${DEV_SITE_DOMAIN:-dev.stallofood.com}
+      API_PUBLIC_URL: https://${DEV_API_DOMAIN:-api.dev.stallofood.com}
+      SSLCOMMERZ_STORE_ID: ${SSLCOMMERZ_STORE_ID:-}
+      SSLCOMMERZ_STORE_PASSWD: ${SSLCOMMERZ_STORE_PASSWD:-}
+      SSLCOMMERZ_IS_SANDBOX: "true"
+    volumes:
+      - stallo-dev-data:/data   # separate dev database — never shares with production
+    expose:
+      - "8000"
+    restart: unless-stopped
+
+  dev-web:
+    build:
+      context: ../../stallo-frontend
+      args:
+        NEXT_PUBLIC_API_URL: https://${DEV_API_DOMAIN:-api.dev.stallofood.com}
+        NEXT_PUBLIC_ACCOUNTS_ENABLED: "true"
+        NEXT_PUBLIC_META_PIXEL_ID: ""
+    image: stallo-frontend:dev
+    profiles: ["dev"]
+    expose:
+      - "3000"
+    restart: unless-stopped
+
+  dev-admin:
+    build:
+      context: ../../stallo-admin-panel
+      args:
+        NEXT_PUBLIC_API_URL: https://${DEV_API_DOMAIN:-api.dev.stallofood.com}
+    image: stallo-admin:dev
+    profiles: ["dev"]
+    expose:
+      - "3001"
+    restart: unless-stopped
+
+  # ============ CADDY (serves both prod + dev) ============
   caddy:
     image: caddy:2
     ports:
@@ -81,6 +143,9 @@ services:
       SITE_DOMAIN: ${SITE_DOMAIN}
       API_DOMAIN: ${API_DOMAIN}
       ADMIN_DOMAIN: ${ADMIN_DOMAIN}
+      DEV_SITE_DOMAIN: ${DEV_SITE_DOMAIN:-}
+      DEV_API_DOMAIN: ${DEV_API_DOMAIN:-}
+      DEV_ADMIN_DOMAIN: ${DEV_ADMIN_DOMAIN:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data      # the certificates: keep this volume
@@ -93,5 +158,6 @@ services:
 
 volumes:
   stallo-data:
+  stallo-dev-data:
   caddy-data:
   caddy-config:

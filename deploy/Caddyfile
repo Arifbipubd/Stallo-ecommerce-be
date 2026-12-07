@@ -1,6 +1,8 @@
 # Caddy gets and renews HTTPS certificates by itself for the names below.
 # (Ports 80 and 443 must be open to the internet, and the names must point at this server.)
 
+# ---- Production ----
+
 {$SITE_DOMAIN} {
 	encode zstd gzip
 	reverse_proxy web:3000
@@ -14,4 +16,21 @@
 {$ADMIN_DOMAIN} {
 	encode zstd gzip
 	reverse_proxy admin:3001
+}
+
+# ---- Dev (only active when DEV_SITE_DOMAIN is set) ----
+
+{$DEV_SITE_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy dev-web:3000
+}
+
+{$DEV_API_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy dev-api:8000
+}
+
+{$DEV_ADMIN_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy dev-admin:3001
 }
