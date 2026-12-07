@@ -176,6 +176,44 @@ class CreateOrderTests(ApiTestBase):
         self.assertEqual(codes, [201, 201, 429])
 
 
+class SslcommerzCallbackTests(ApiTestBase):
+    """Cancel / fail must void the unpaid SSL shell so it never enters the kitchen."""
+
+    def _unpaid_ssl_order(self) -> Order:
+        order = Order.objects.create(
+            public_id="ST-SSLTEST1",
+            mode=Order.Mode.DELIVERY,
+            status=Order.Status.PENDING,
+            payment_method=Order.Payment.SSL,
+            payment_status=Order.PaymentStatus.UNPAID,
+            customer_name="Test",
+            phone="01719517242",
+            address="House 1",
+            subtotal=100,
+            delivery_fee=80,
+            total=180,
+        )
+        return order
+
+    @override_settings(SITE_PUBLIC_URL="http://localhost:3000")
+    def test_cancel_marks_order_cancelled_not_pending(self):
+        order = self._unpaid_ssl_order()
+        res = self.client.get(reverse("ssl-cancel"), {"tran_id": order.public_id})
+        self.assertEqual(res.status_code, 302)
+        order.refresh_from_db()
+        self.assertEqual(order.payment_status, Order.PaymentStatus.FAILED)
+        self.assertEqual(order.status, Order.Status.CANCELLED)
+
+    @override_settings(SITE_PUBLIC_URL="http://localhost:3000")
+    def test_fail_marks_order_cancelled_not_pending(self):
+        order = self._unpaid_ssl_order()
+        res = self.client.get(reverse("ssl-fail"), {"tran_id": order.public_id})
+        self.assertEqual(res.status_code, 302)
+        order.refresh_from_db()
+        self.assertEqual(order.payment_status, Order.PaymentStatus.FAILED)
+        self.assertEqual(order.status, Order.Status.CANCELLED)
+
+
 class ProxyClientIpTests(ApiTestBase):
     """Behind the reverse proxy each visitor must be rate limited on their own address."""
 

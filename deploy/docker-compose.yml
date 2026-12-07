@@ -99,9 +99,11 @@ services:
       ORDERS_NOTIFY_EMAIL: ""
       SITE_PUBLIC_URL: https://${DEV_SITE_DOMAIN:-dev.stallofood.com}
       API_PUBLIC_URL: https://${DEV_API_DOMAIN:-api.dev.stallofood.com}
-      SSLCOMMERZ_STORE_ID: ${SSLCOMMERZ_STORE_ID:-}
-      SSLCOMMERZ_STORE_PASSWD: ${SSLCOMMERZ_STORE_PASSWD:-}
-      SSLCOMMERZ_IS_SANDBOX: "true"
+      SSLCOMMERZ_STORE_ID: ${DEV_SSLCOMMERZ_STORE_ID:-${SSLCOMMERZ_STORE_ID:-}}
+      SSLCOMMERZ_STORE_PASSWD: ${DEV_SSLCOMMERZ_STORE_PASSWD:-${SSLCOMMERZ_STORE_PASSWD:-}}
+      # Default false so live store keys from .env work on DEV (cancel/pay tests).
+      # Prefer sandbox keys via DEV_SSLCOMMERZ_* + DEV_SSLCOMMERZ_IS_SANDBOX=true when you have them.
+      SSLCOMMERZ_IS_SANDBOX: ${DEV_SSLCOMMERZ_IS_SANDBOX:-${SSLCOMMERZ_IS_SANDBOX:-false}}
     volumes:
       - stallo-dev-data:/data   # separate dev database — never shares with production
     expose:
