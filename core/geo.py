@@ -1,8 +1,10 @@
 """
-Delivery distance helpers: Haversine km + Nominatim geocoding.
+Delivery distance helpers: Nominatim geocoding + road distance (OSRM).
 
 Outlets need latitude/longitude set in admin. Customer addresses are geocoded
-server-side so delivery can be limited to DELIVERY_RADIUS_KM of an outlet.
+server-side; delivery is limited to DELIVERY_RADIUS_KM of driving distance
+(not straight-line) from an outlet. Haversine is only used to skip outlets that
+are already too far as the crow flies.
 """
 
 from __future__ import annotations
@@ -24,7 +26,10 @@ logger = logging.getLogger(__name__)
 
 _EARTH_KM = 6371.0
 _GEOCODE_CACHE_TTL = 60 * 60 * 24  # 24h
+_ROUTE_CACHE_TTL = 60 * 60 * 24
 _NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
+_OSRM_URL = "https://router.project-osrm.org/route/v1/driving"
+_UA = "StalloFoodDelivery/1.0 (stallofood.com; orders@stallofood.com)"
 
 # Floor / office noise OSM almost never knows; strip so "Mirpur-10" etc. can match.
 _FLOOR_RE = re.compile(
@@ -126,10 +131,7 @@ def _nominatim_search(query: str) -> LatLng | None:
     )
     req = urllib.request.Request(
         f"{_NOMINATIM_URL}?{params}",
-        headers={
-            "User-Agent": "StalloFoodDelivery/1.0 (stallofood.com; orders@stallofood.com)",
-            "Accept": "application/json",
-        },
+        headers={"User-Agent": _UA, "Accept": "application/json"},
         method="GET",
     )
     try:
@@ -189,9 +191,66 @@ def outlet_point(outlet) -> LatLng | None:
         return None
 
 
+def road_distance_km(a: LatLng, b: LatLng) -> float | None:
+    """
+    Driving distance in km via public OSRM. Returns None if routing fails.
+    Cached by rounded coordinates so checkout retries stay fast.
+    """
+    # 5 dp ≈ 1 m — enough for cache hits without exploding keys.
+    key = (
+        f"route:v1:{a.lat:.5f},{a.lng:.5f}:{b.lat:.5f},{b.lng:.5f}"
+    )
+    cached = cache.get(key)
+    if cached is not None:
+        return float(cached) if cached != "" else None
+
+    # OSRM wants lon,lat
+    path = f"{a.lng:.6f},{a.lat:.6f};{b.lng:.6f},{b.lat:.6f}"
+    url = f"{_OSRM_URL}/{path}?overview=false"
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": _UA, "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError) as exc:
+        logger.warning("OSRM route failed: %s", exc)
+        cache.set(key, "", 60)  # short negative cache
+        return None
+
+    if data.get("code") != "Ok" or not data.get("routes"):
+        cache.set(key, "", 60)
+        return None
+    try:
+        km = float(data["routes"][0]["distance"]) / 1000.0
+    except (KeyError, TypeError, ValueError, IndexError):
+        cache.set(key, "", 60)
+        return None
+
+    km = round(km, 2)
+    cache.set(key, km, _ROUTE_CACHE_TTL)
+    return km
+
+
+def delivery_distance_km(a: LatLng, b: LatLng) -> float | None:
+    """
+    Distance used for the delivery radius: prefer road km; if routing is down,
+    use a conservative 1.5× straight-line estimate (roads are rarely shorter).
+    """
+    road = road_distance_km(a, b)
+    if road is not None:
+        return road
+    return round(haversine_km(a, b) * 1.5, 2)
+
+
 def nearest_outlet_within_radius(address: str, *, radius_km: float | None = None):
     """
-    Geocode `address` and find the nearest active outlet with coordinates within radius.
+    Geocode `address` and find the nearest active outlet within driving radius.
+
+    Straight-line distance filters out far outlets first (road ≥ crow-flies).
+    Final ranking uses road distance when OSRM is available.
 
     Returns (outlet, distance_km) or (None, None).
     """
@@ -208,7 +267,12 @@ def nearest_outlet_within_radius(address: str, *, radius_km: float | None = None
         op = outlet_point(outlet)
         if op is None:
             continue
-        km = haversine_km(point, op)
+        # Road distance is never shorter than crow-flies — skip hopeless outlets.
+        if haversine_km(point, op) > limit:
+            continue
+        km = delivery_distance_km(point, op)
+        if km is None:
+            continue
         if km <= limit and (best_km is None or km < best_km):
             best = outlet
             best_km = km

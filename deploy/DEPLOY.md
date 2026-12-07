@@ -161,7 +161,8 @@ In admin, open **Today's offers** and set the offer prices.
 
 **Delivery radius:** each outlet needs **Latitude** and **Longitude** in the admin panel (Outlets). Without
 those pins, delivery orders are blocked and customers are asked to choose takeaway. Default radius is
-3 km (`DELIVERY_RADIUS_KM` in `.env`).
+3 km **by road** (`DELIVERY_RADIUS_KM` in `.env`), measured with OpenStreetMap routing — not straight-line
+map distance (Dhaka roads are often much longer than crow-flies).
 
 Place a test order from the site, check it appears under **Orders** in admin, then delete it.
 

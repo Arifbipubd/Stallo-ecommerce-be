@@ -175,7 +175,7 @@ def delivery_check(request):
                 "nearest_outlet": {"id": nearest.slug, "name": nearest.name},
                 "distance_km": distance_km,
                 "radius_km": radius,
-                "message": f"We can deliver from {nearest.name} (~{distance_km:g} km).",
+                "message": f"We can deliver from {nearest.name} (~{distance_km:g} km by road).",
             }
         )
 
