@@ -136,6 +136,76 @@ class OutletListView(generics.ListAPIView):
 
 @extend_schema(
     tags=["Orders"],
+    summary="Check whether an address is within delivery range",
+    description="Geocodes the address and compares it to outlet pins (DELIVERY_RADIUS_KM).",
+)
+@api_view(["POST"])
+def delivery_check(request):
+    from . import geo
+
+    address = str(request.data.get("address") or "").strip()
+    radius = geo.delivery_radius_km()
+    if len(address) < 8:
+        return Response(
+            {
+                "deliverable": False,
+                "nearest_outlet": None,
+                "distance_km": None,
+                "radius_km": radius,
+                "message": "Add your full delivery address.",
+            }
+        )
+
+    if not Outlet.objects.filter(is_active=True, latitude__isnull=False, longitude__isnull=False).exists():
+        return Response(
+            {
+                "deliverable": False,
+                "nearest_outlet": None,
+                "distance_km": None,
+                "radius_km": radius,
+                "message": "Delivery is temporarily unavailable. Please choose takeaway, or call us to order.",
+            }
+        )
+
+    nearest, distance_km = geo.nearest_outlet_within_radius(address)
+    if nearest is not None:
+        return Response(
+            {
+                "deliverable": True,
+                "nearest_outlet": {"id": nearest.slug, "name": nearest.name},
+                "distance_km": distance_km,
+                "radius_km": radius,
+                "message": f"We can deliver from {nearest.name} (~{distance_km:g} km).",
+            }
+        )
+
+    if geo.geocode_address(address) is None:
+        return Response(
+            {
+                "deliverable": False,
+                "nearest_outlet": None,
+                "distance_km": None,
+                "radius_km": radius,
+                "message": "We couldn't find that address. Add more detail, or choose takeaway.",
+            }
+        )
+
+    return Response(
+        {
+            "deliverable": False,
+            "nearest_outlet": None,
+            "distance_km": None,
+            "radius_km": radius,
+            "message": (
+                f"Sorry, we only deliver within {radius:g} km of our outlets. "
+                "Please choose takeaway, or use an address closer to a branch."
+            ),
+        }
+    )
+
+
+@extend_schema(
+    tags=["Orders"],
     summary="Place a cash-on-delivery order",
     description=(
         "Prices come from the menu in the database. Delivery needs an address; "

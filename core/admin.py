@@ -98,8 +98,9 @@ class AddOnAdmin(admin.ModelAdmin):
 
 @admin.register(Outlet)
 class OutletAdmin(admin.ModelAdmin):
-    list_display = ("name", "phone", "is_active", "sort_order")
+    list_display = ("name", "phone", "latitude", "longitude", "is_active", "sort_order")
     list_editable = ("is_active", "sort_order")
+    fields = ("name", "slug", "address", "phone", "latitude", "longitude", "is_active", "sort_order")
 
 
 class AddressInline(admin.TabularInline):

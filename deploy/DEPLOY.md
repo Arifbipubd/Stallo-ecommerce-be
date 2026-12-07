@@ -159,6 +159,10 @@ The first build takes several minutes. Then:
 On the very first start the menu and outlets are loaded once. After that, nothing overwrites your admin edits.
 In admin, open **Today's offers** and set the offer prices.
 
+**Delivery radius:** each outlet needs **Latitude** and **Longitude** in the admin panel (Outlets). Without
+those pins, delivery orders are blocked and customers are asked to choose takeaway. Default radius is
+3 km (`DELIVERY_RADIUS_KM` in `.env`).
+
 Place a test order from the site, check it appears under **Orders** in admin, then delete it.
 
 ## 6. Backups (do this on day one)

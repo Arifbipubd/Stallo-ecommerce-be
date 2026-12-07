@@ -212,7 +212,34 @@ class OrderCreateSerializer(serializers.Serializer):
         if mode == Order.Mode.DELIVERY:
             if len(attrs.get("address", "").strip()) < 8:
                 raise serializers.ValidationError({"address": "Add your full delivery address."})
-            attrs["outlet"] = None
+            from . import geo
+
+            address = attrs.get("address", "").strip()
+            if not Outlet.objects.filter(is_active=True, latitude__isnull=False, longitude__isnull=False).exists():
+                raise serializers.ValidationError(
+                    {
+                        "address": "Delivery is temporarily unavailable. Please choose takeaway, or call us to order."
+                    }
+                )
+            nearest, _distance_km = geo.nearest_outlet_within_radius(address)
+            if nearest is None:
+                # Distinguish "could not find address" vs "too far" when possible.
+                if geo.geocode_address(address) is None:
+                    raise serializers.ValidationError(
+                        {
+                            "address": "We couldn't find that address. Add more detail (area, road, landmark), or choose takeaway."
+                        }
+                    )
+                radius = geo.delivery_radius_km()
+                raise serializers.ValidationError(
+                    {
+                        "address": (
+                            f"Sorry, we only deliver within {radius:g} km of our outlets. "
+                            "Please choose takeaway, or use an address closer to a branch."
+                        )
+                    }
+                )
+            attrs["outlet"] = nearest
             attrs["pickup_time"] = None  # only meaningful for takeaway
         else:
             slug = attrs.get("outlet", "")

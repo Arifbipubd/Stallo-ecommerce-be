@@ -1108,13 +1108,20 @@ class AdminOutletSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Outlet
-        fields = ["id", "name", "phone", "address", "is_active", "sort_order"]
+        fields = ["id", "name", "phone", "address", "latitude", "longitude", "is_active", "sort_order"]
 
 
 class AdminOutletWriteSerializer(serializers.ModelSerializer):
+    latitude = serializers.DecimalField(
+        max_digits=9, decimal_places=6, required=False, allow_null=True
+    )
+    longitude = serializers.DecimalField(
+        max_digits=9, decimal_places=6, required=False, allow_null=True
+    )
+
     class Meta:
         model = Outlet
-        fields = ["name", "phone", "address", "is_active", "sort_order"]
+        fields = ["name", "phone", "address", "latitude", "longitude", "is_active", "sort_order"]
 
     def create(self, validated_data):
         outlet = Outlet(**validated_data)

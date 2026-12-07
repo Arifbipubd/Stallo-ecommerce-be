@@ -271,6 +271,9 @@ class Outlet(models.Model):
     name = models.CharField(max_length=120)
     address = models.CharField(max_length=300)
     phone = models.CharField(max_length=20)
+    # Used to enforce the delivery radius. Leave empty until set in the admin panel.
+    latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
     is_active = models.BooleanField(default=True)
     sort_order = models.PositiveIntegerField(default=0)
 
@@ -279,6 +282,10 @@ class Outlet(models.Model):
 
     def __str__(self):
         return self.name
+
+    @property
+    def has_coordinates(self) -> bool:
+        return self.latitude is not None and self.longitude is not None
 
 
 class Customer(models.Model):
