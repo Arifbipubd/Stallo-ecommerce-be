@@ -639,6 +639,27 @@ class AdminOrderDetailView(APIView):
             if new_status == Order.Status.CANCELLED and old_status == Order.Status.COMPLETED:
                 raise PermissionDenied("Staff cannot change a completed order.")
 
+        # Online orders that never paid must not run through the kitchen / completed flow.
+        ssl_not_paid = (
+            order.payment_method == Order.Payment.SSL
+            and order.payment_status in (Order.PaymentStatus.UNPAID, Order.PaymentStatus.FAILED)
+        )
+        kitchen_or_done = new_status in (
+            Order.Status.CONFIRMED,
+            Order.Status.PREPARING,
+            Order.Status.OUT_FOR_DELIVERY,
+            Order.Status.COMPLETED,
+        )
+        if ssl_not_paid and kitchen_or_done:
+            raise serializers.ValidationError(
+                {
+                    "status": (
+                        "This online payment was never completed. "
+                        "Set the order to Unfinished (or Cancelled) — do not mark it Completed."
+                    )
+                }
+            )
+
         if new_status != old_status:
             actor = (request.user.get_username() if request.user.is_authenticated else "") or "staff"
             # Older orders may have no timeline yet — seed a placed event first.
