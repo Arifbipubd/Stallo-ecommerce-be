@@ -196,22 +196,22 @@ class SslcommerzCallbackTests(ApiTestBase):
         return order
 
     @override_settings(SITE_PUBLIC_URL="http://localhost:3000")
-    def test_cancel_marks_order_cancelled_not_pending(self):
+    def test_cancel_marks_order_unfinished_not_pending(self):
         order = self._unpaid_ssl_order()
         res = self.client.get(reverse("ssl-cancel"), {"tran_id": order.public_id})
         self.assertEqual(res.status_code, 302)
         order.refresh_from_db()
         self.assertEqual(order.payment_status, Order.PaymentStatus.FAILED)
-        self.assertEqual(order.status, Order.Status.CANCELLED)
+        self.assertEqual(order.status, Order.Status.UNFINISHED)
 
     @override_settings(SITE_PUBLIC_URL="http://localhost:3000")
-    def test_fail_marks_order_cancelled_not_pending(self):
+    def test_fail_marks_order_unfinished_not_pending(self):
         order = self._unpaid_ssl_order()
         res = self.client.get(reverse("ssl-fail"), {"tran_id": order.public_id})
         self.assertEqual(res.status_code, 302)
         order.refresh_from_db()
         self.assertEqual(order.payment_status, Order.PaymentStatus.FAILED)
-        self.assertEqual(order.status, Order.Status.CANCELLED)
+        self.assertEqual(order.status, Order.Status.UNFINISHED)
 
 
 class ProxyClientIpTests(ApiTestBase):

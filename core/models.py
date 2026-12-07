@@ -331,6 +331,7 @@ class Order(models.Model):
         OUT_FOR_DELIVERY = "out_for_delivery", "Out for delivery"
         COMPLETED = "completed", "Completed"
         CANCELLED = "cancelled", "Cancelled"
+        UNFINISHED = "unfinished", "Unfinished"
 
     class Payment(models.TextChoices):
         COD = "cod", "Cash on delivery"

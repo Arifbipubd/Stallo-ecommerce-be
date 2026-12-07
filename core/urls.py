@@ -41,4 +41,8 @@ urlpatterns = [
     path("admin/addons/<int:pk>/", admin_api.AdminAddOnDetailView.as_view(), name="admin-addon-detail"),
     path("admin/outlets/", admin_api.AdminOutletListView.as_view(), name="admin-outlets"),
     path("admin/outlets/<slug:slug>/", admin_api.AdminOutletDetailView.as_view(), name="admin-outlet-detail"),
+    path("admin/customers/", admin_api.AdminCustomerListView.as_view(), name="admin-customers"),
+    path("admin/customers/<str:phone>/", admin_api.AdminCustomerDetailView.as_view(), name="admin-customer-detail"),
+    path("admin/users/", admin_api.AdminPanelUserListView.as_view(), name="admin-users"),
+    path("admin/users/<int:user_id>/", admin_api.AdminPanelUserDetailView.as_view(), name="admin-user-detail"),
 ]

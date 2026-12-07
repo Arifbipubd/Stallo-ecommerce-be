@@ -173,8 +173,8 @@ def mark_order_paid(order, *, val_id: str = "", amount: str = "") -> bool:
             return False
 
     order.payment_status = Order.PaymentStatus.PAID
-    # Revive a shell that was cancelled after the customer left the gateway, then paid via IPN.
-    if order.status == Order.Status.CANCELLED:
+    # Revive a shell abandoned at the gateway, then paid via IPN.
+    if order.status in (Order.Status.CANCELLED, Order.Status.UNFINISHED):
         order.status = Order.Status.PENDING
     if val_id:
         order.ssl_val_id = val_id[:100]
@@ -185,7 +185,7 @@ def mark_order_paid(order, *, val_id: str = "", amount: str = "") -> bool:
 def mark_order_failed(order) -> None:
     """
     Customer left SSLCommerz without paying (cancel / fail / expired).
-    Mark payment failed and cancel the order so it does not sit as a live kitchen ticket.
+    Mark payment failed and status Unfinished so it is not a live kitchen ticket.
     No confirmation email is sent for these shells.
     """
     from .models import Order
@@ -195,7 +195,7 @@ def mark_order_failed(order) -> None:
     if order.payment_status == Order.PaymentStatus.PAID:
         return
     order.payment_status = Order.PaymentStatus.FAILED
-    order.status = Order.Status.CANCELLED
+    order.status = Order.Status.UNFINISHED
     order.save(update_fields=["payment_status", "status", "updated_at"])
 
 

@@ -2,20 +2,27 @@
 Staff-only JSON API for the Stallo admin panel (Next.js).
 
 Auth: Django staff users log in with username + password and get a DRF token
-(`Authorization: Token <key>`). All other endpoints require `IsAdminUser`.
+(`Authorization: Token <key>`). Panel roles:
+
+- superuser: full access + create/edit/delete panel users
+- admin: full ops access + user list (read-only users)
+- staff: orders / categories / menu / offers / add-ons; order status only
+  (cannot change completed or unfinished orders)
 """
 
 from __future__ import annotations
 
 import json
 
-from django.contrib.auth import authenticate
-from django.db.models import Count, Q, Sum
+from django.contrib.auth import authenticate, get_user_model
+from django.contrib.auth.models import Group
+from django.db.models import Count, Max, Q, Sum
 from django.db.models.functions import ExtractHour, TruncDate
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework import generics, permissions, serializers, status
 from rest_framework.authtoken.models import Token
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
@@ -35,9 +42,68 @@ from .models import (
     make_unique_slug,
 )
 
+User = get_user_model()
+
+ROLE_SUPERUSER = "superuser"
+ROLE_ADMIN = "admin"
+ROLE_STAFF = "staff"
+GROUP_PANEL_STAFF = "panel_staff"
+GROUP_PANEL_ADMIN = "panel_admin"
+
+# Statuses that never count as active kitchen work / sales.
+_DEAD_STATUSES = (Order.Status.COMPLETED, Order.Status.CANCELLED, Order.Status.UNFINISHED)
+_NON_SALE_STATUSES = (Order.Status.CANCELLED, Order.Status.UNFINISHED)
+
 
 class IsStaff(permissions.IsAdminUser):
-    """Staff or superuser — same bar as the Django admin."""
+    """Any panel login (staff role, admin role, or superuser)."""
+
+
+class IsAdminRole(permissions.BasePermission):
+    """Dashboard / outlets / customers — admin and superuser only."""
+
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(user and user.is_authenticated and user.is_active and user.is_staff and is_admin_or_above(user))
+
+
+class RequireAdminWriteMixin:
+    """Staff may read catalog pages; only admin/superuser may create/edit/delete."""
+
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        if request.method not in permissions.SAFE_METHODS and not is_admin_or_above(request.user):
+            self.permission_denied(request, message="Only admin or superuser can change this.")
+
+
+def ensure_panel_groups() -> tuple[Group, Group]:
+    staff_g, _ = Group.objects.get_or_create(name=GROUP_PANEL_STAFF)
+    admin_g, _ = Group.objects.get_or_create(name=GROUP_PANEL_ADMIN)
+    return staff_g, admin_g
+
+
+def panel_role(user) -> str:
+    if not user or not getattr(user, "is_authenticated", False):
+        return ""
+    if user.is_superuser:
+        return ROLE_SUPERUSER
+    if user.groups.filter(name=GROUP_PANEL_STAFF).exists():
+        return ROLE_STAFF
+    return ROLE_ADMIN
+
+
+def is_admin_or_above(user) -> bool:
+    return panel_role(user) in (ROLE_SUPERUSER, ROLE_ADMIN)
+
+
+def require_admin_or_above(request) -> None:
+    if not is_admin_or_above(request.user):
+        raise PermissionDenied("Only admin or superuser can do this.")
+
+
+def require_superuser(request) -> None:
+    if not request.user.is_superuser:
+        raise PermissionDenied("Only a superuser can manage panel users.")
 
 
 def _admin_search(qs, request, fields: list[str]):
@@ -73,6 +139,7 @@ class StaffUserSerializer(serializers.Serializer):
     first_name = serializers.CharField()
     last_name = serializers.CharField()
     is_superuser = serializers.BooleanField()
+    role = serializers.CharField()
 
 
 class StaffAuthResponseSerializer(serializers.Serializer):
@@ -80,16 +147,21 @@ class StaffAuthResponseSerializer(serializers.Serializer):
     user = StaffUserSerializer()
 
 
+def _user_public(user) -> dict:
+    return {
+        "username": user.username,
+        "first_name": user.first_name,
+        "last_name": user.last_name,
+        "is_superuser": user.is_superuser,
+        "role": panel_role(user),
+    }
+
+
 def _staff_payload(user):
     token, _ = Token.objects.get_or_create(user=user)
     return {
         "token": token.key,
-        "user": {
-            "username": user.username,
-            "first_name": user.first_name,
-            "last_name": user.last_name,
-            "is_superuser": user.is_superuser,
-        },
+        "user": _user_public(user),
     }
 
 
@@ -127,7 +199,7 @@ class StaffLogoutView(APIView):
 class AdminDashboardView(APIView):
     """Kitchen ops snapshot: what needs action now, and how today is going."""
 
-    permission_classes = [IsStaff]
+    permission_classes = [IsAdminRole]
 
     def get(self, request):
         from collections import defaultdict
@@ -138,11 +210,11 @@ class AdminDashboardView(APIView):
         orders = Order.objects.all()
         # Placed today (Dhaka calendar day).
         today_qs = orders.filter(created_at__date=today)
-        # Sales = non-cancelled orders placed in the period (COD counted when the ticket is taken).
-        today_sales_qs = today_qs.exclude(status=Order.Status.CANCELLED)
+        # Sales = real tickets placed in the period (COD counted when the ticket is taken).
+        today_sales_qs = today_qs.exclude(status__in=_NON_SALE_STATUSES)
         # Completed today — used for kitchen completion counts / top sellers.
         completed_today_qs = orders.filter(status=Order.Status.COMPLETED, updated_at__date=today)
-        active_qs = orders.exclude(status__in=[Order.Status.COMPLETED, Order.Status.CANCELLED])
+        active_qs = orders.exclude(status__in=_DEAD_STATUSES)
 
         status_counts = {
             row["status"]: row["c"] for row in active_qs.values("status").annotate(c=Count("id"))
@@ -162,14 +234,12 @@ class AdminDashboardView(APIView):
         yesterday = today - timedelta(days=1)
         yesterday_qs = orders.filter(created_at__date=yesterday)
         revenue_yesterday = int(
-            yesterday_qs.exclude(status=Order.Status.CANCELLED).aggregate(s=Sum("total"))["s"] or 0
+            yesterday_qs.exclude(status__in=_NON_SALE_STATUSES).aggregate(s=Sum("total"))["s"] or 0
         )
         orders_yesterday = yesterday_qs.count()
         active_orders = active_qs.count()
         # Snapshot proxy: open tickets placed that day (still open now for today; still open for yesterday).
-        active_yesterday = (
-            yesterday_qs.exclude(status__in=[Order.Status.COMPLETED, Order.Status.CANCELLED]).count()
-        )
+        active_yesterday = yesterday_qs.exclude(status__in=_DEAD_STATUSES).count()
 
         def _pct_change(current: int, previous: int) -> float:
             if previous <= 0:
@@ -178,7 +248,7 @@ class AdminDashboardView(APIView):
 
         daily_rows = (
             orders.filter(created_at__date__gte=week_ago)
-            .exclude(status=Order.Status.CANCELLED)
+            .exclude(status__in=_NON_SALE_STATUSES)
             .annotate(day=TruncDate("created_at"))
             .values("day")
             .annotate(orders=Count("id"), revenue=Sum("total"))
@@ -213,7 +283,7 @@ class AdminDashboardView(APIView):
 
         def _peak_hour(qs):
             row = (
-                qs.exclude(status=Order.Status.CANCELLED)
+                qs.exclude(status__in=_NON_SALE_STATUSES)
                 .annotate(hour=ExtractHour("created_at"))
                 .values("hour")
                 .annotate(c=Count("id"))
@@ -237,7 +307,7 @@ class AdminDashboardView(APIView):
             return delivery, takeaway
 
         week_placed_qs = orders.filter(created_at__date__gte=week_ago, created_at__date__lte=today)
-        week_sales_qs = week_placed_qs.exclude(status=Order.Status.CANCELLED)
+        week_sales_qs = week_placed_qs.exclude(status__in=_NON_SALE_STATUSES)
         revenue_week = int(week_sales_qs.aggregate(s=Sum("total"))["s"] or 0)
         sales_week = week_sales_qs.count()
         avg_ticket_week = int(round(revenue_week / sales_week)) if sales_week else 0
@@ -503,6 +573,17 @@ class AdminOrderDetailView(APIView):
         serializer.is_valid(raise_exception=True)
         new_status = serializer.validated_data["status"]
         old_status = order.status
+        role = panel_role(request.user)
+
+        # Staff: kitchen pipeline only — never touch completed / unfinished, and cannot set unfinished.
+        if role == ROLE_STAFF:
+            if old_status == Order.Status.COMPLETED:
+                raise PermissionDenied("Staff cannot change a completed order.")
+            if old_status == Order.Status.UNFINISHED or new_status == Order.Status.UNFINISHED:
+                raise PermissionDenied("Only admin or superuser can manage unfinished orders.")
+            if new_status == Order.Status.CANCELLED and old_status == Order.Status.COMPLETED:
+                raise PermissionDenied("Staff cannot change a completed order.")
+
         if new_status != old_status:
             actor = (request.user.get_username() if request.user.is_authenticated else "") or "staff"
             # Older orders may have no timeline yet — seed a placed event first.
@@ -544,7 +625,7 @@ class AdminCategoryWriteSerializer(serializers.ModelSerializer):
 
 
 @extend_schema(tags=["Admin"])
-class AdminCategoryListView(generics.ListCreateAPIView):
+class AdminCategoryListView(RequireAdminWriteMixin, generics.ListCreateAPIView):
     permission_classes = [IsStaff]
     pagination_class = AdminPagination
     queryset = Category.objects.all()
@@ -569,7 +650,7 @@ class AdminCategoryListView(generics.ListCreateAPIView):
 
 
 @extend_schema(tags=["Admin"], request=AdminCategoryWriteSerializer, responses={200: AdminCategorySerializer})
-class AdminCategoryDetailView(APIView):
+class AdminCategoryDetailView(RequireAdminWriteMixin, APIView):
     permission_classes = [IsStaff]
 
     def patch(self, request, slug: str):
@@ -685,7 +766,7 @@ class AdminMenuItemWriteSerializer(serializers.ModelSerializer):
 
 
 @extend_schema(tags=["Admin"])
-class AdminMenuListView(generics.ListCreateAPIView):
+class AdminMenuListView(RequireAdminWriteMixin, generics.ListCreateAPIView):
     permission_classes = [IsStaff]
     parser_classes = [JSONParser, MultiPartParser, FormParser]
     pagination_class = AdminPagination
@@ -714,7 +795,7 @@ class AdminMenuListView(generics.ListCreateAPIView):
 
 
 @extend_schema(tags=["Admin"], request=AdminMenuItemWriteSerializer, responses={200: AdminMenuItemSerializer})
-class AdminMenuDetailView(APIView):
+class AdminMenuDetailView(RequireAdminWriteMixin, APIView):
     permission_classes = [IsStaff]
     parser_classes = [JSONParser, MultiPartParser, FormParser]
 
@@ -852,7 +933,7 @@ class AdminOfferCreateSerializer(serializers.Serializer):
 
 
 @extend_schema(tags=["Admin"])
-class AdminOfferListView(generics.ListCreateAPIView):
+class AdminOfferListView(RequireAdminWriteMixin, generics.ListCreateAPIView):
     permission_classes = [IsStaff]
     pagination_class = AdminPagination
     queryset = TodaysOffer.objects.select_related("menu_item").all()
@@ -874,7 +955,7 @@ class AdminOfferListView(generics.ListCreateAPIView):
 
 
 @extend_schema(tags=["Admin"], request=AdminOfferSerializer, responses={200: AdminOfferSerializer})
-class AdminOfferDetailView(APIView):
+class AdminOfferDetailView(RequireAdminWriteMixin, APIView):
     permission_classes = [IsStaff]
 
     def patch(self, request, pk: int):
@@ -921,7 +1002,7 @@ class AdminAddOnWriteSerializer(serializers.ModelSerializer):
 
 
 @extend_schema(tags=["Admin"])
-class AdminAddOnListView(generics.ListCreateAPIView):
+class AdminAddOnListView(RequireAdminWriteMixin, generics.ListCreateAPIView):
     permission_classes = [IsStaff]
     pagination_class = AdminPagination
     parser_classes = [JSONParser, MultiPartParser, FormParser]
@@ -946,7 +1027,7 @@ class AdminAddOnListView(generics.ListCreateAPIView):
 
 
 @extend_schema(tags=["Admin"], request=AdminAddOnWriteSerializer, responses={200: AdminAddOnSerializer})
-class AdminAddOnDetailView(APIView):
+class AdminAddOnDetailView(RequireAdminWriteMixin, APIView):
     permission_classes = [IsStaff]
     parser_classes = [JSONParser, MultiPartParser, FormParser]
 
@@ -989,7 +1070,7 @@ class AdminOutletWriteSerializer(serializers.ModelSerializer):
 
 @extend_schema(tags=["Admin"])
 class AdminOutletListView(generics.ListCreateAPIView):
-    permission_classes = [IsStaff]
+    permission_classes = [IsAdminRole]
     pagination_class = AdminPagination
     queryset = Outlet.objects.all()
 
@@ -1010,7 +1091,7 @@ class AdminOutletListView(generics.ListCreateAPIView):
 
 @extend_schema(tags=["Admin"], request=AdminOutletWriteSerializer, responses={200: AdminOutletSerializer})
 class AdminOutletDetailView(APIView):
-    permission_classes = [IsStaff]
+    permission_classes = [IsAdminRole]
 
     def patch(self, request, slug: str):
         outlet = Outlet.objects.filter(slug=slug).first()
@@ -1026,4 +1107,227 @@ class AdminOutletDetailView(APIView):
         if not outlet:
             return Response({"detail": "Outlet not found."}, status=status.HTTP_404_NOT_FOUND)
         outlet.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# --- customers (aggregated from orders by unique phone) ----------------------
+
+class AdminCustomerListView(APIView):
+    """One row per phone: latest name / email / address from orders."""
+
+    permission_classes = [IsAdminRole]
+    pagination_class = AdminPagination
+
+    def get(self, request):
+        q = (request.query_params.get("q") or "").strip()
+        base = Order.objects.exclude(phone="")
+        if q:
+            base = base.filter(
+                Q(phone__icontains=q)
+                | Q(customer_name__icontains=q)
+                | Q(email__icontains=q)
+                | Q(address__icontains=q)
+            )
+        latest = (
+            base.values("phone")
+            .annotate(last_order_at=Max("created_at"), orders_count=Count("id"))
+            .order_by("-last_order_at")
+        )
+
+        # Materialize phones then hydrate profile fields from the newest order each.
+        rows = list(latest)
+        phones = [r["phone"] for r in rows]
+        newest_by_phone: dict[str, Order] = {}
+        if phones:
+            for order in Order.objects.filter(phone__in=phones).order_by("-created_at"):
+                if order.phone not in newest_by_phone:
+                    newest_by_phone[order.phone] = order
+
+        results = []
+        for row in rows:
+            order = newest_by_phone.get(row["phone"])
+            if not order:
+                continue
+            results.append(
+                {
+                    "phone": order.phone,
+                    "name": order.customer_name,
+                    "email": order.email or "",
+                    "address": order.address or "",
+                    "landmark": order.landmark or "",
+                    "orders_count": row["orders_count"],
+                    "last_order_at": row["last_order_at"],
+                }
+            )
+
+        paginator = AdminPagination()
+        page = paginator.paginate_queryset(results, request, view=self)
+        return paginator.get_paginated_response(page)
+
+
+@extend_schema(tags=["Admin"])
+class AdminCustomerDetailView(APIView):
+    permission_classes = [IsAdminRole]
+
+    def get(self, request, phone: str):
+        phone = (phone or "").strip()
+        orders = Order.objects.filter(phone=phone).order_by("-created_at")
+        if not orders.exists():
+            return Response({"detail": "Customer not found."}, status=status.HTTP_404_NOT_FOUND)
+        latest = orders.first()
+        return Response(
+            {
+                "phone": latest.phone,
+                "name": latest.customer_name,
+                "email": latest.email or "",
+                "address": latest.address or "",
+                "landmark": latest.landmark or "",
+                "orders_count": orders.count(),
+                "last_order_at": latest.created_at,
+                "orders": [
+                    {
+                        "order_id": o.public_id,
+                        "status": o.status,
+                        "mode": o.mode,
+                        "total": o.total,
+                        "payment_method": o.payment_method,
+                        "payment_status": o.payment_status,
+                        "created_at": o.created_at,
+                    }
+                    for o in orders[:50]
+                ],
+            }
+        )
+
+
+# --- panel users -------------------------------------------------------------
+
+class PanelUserSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    username = serializers.CharField()
+    first_name = serializers.CharField()
+    last_name = serializers.CharField()
+    role = serializers.CharField()
+    is_active = serializers.BooleanField()
+    is_superuser = serializers.BooleanField()
+    date_joined = serializers.DateTimeField()
+
+
+class PanelUserCreateSerializer(serializers.Serializer):
+    username = serializers.CharField(max_length=150)
+    password = serializers.CharField(write_only=True, min_length=6)
+    first_name = serializers.CharField(required=False, allow_blank=True, default="")
+    last_name = serializers.CharField(required=False, allow_blank=True, default="")
+    role = serializers.ChoiceField(choices=[ROLE_ADMIN, ROLE_STAFF])
+
+    def validate_username(self, value):
+        username = value.strip()
+        if User.objects.filter(username__iexact=username).exists():
+            raise serializers.ValidationError("That username is already taken.")
+        return username
+
+
+class PanelUserUpdateSerializer(serializers.Serializer):
+    first_name = serializers.CharField(required=False, allow_blank=True)
+    last_name = serializers.CharField(required=False, allow_blank=True)
+    role = serializers.ChoiceField(choices=[ROLE_ADMIN, ROLE_STAFF], required=False)
+    is_active = serializers.BooleanField(required=False)
+    password = serializers.CharField(required=False, allow_blank=True, min_length=6, write_only=True)
+
+
+def _assign_panel_role(user, role: str) -> None:
+    staff_g, admin_g = ensure_panel_groups()
+    user.groups.remove(staff_g, admin_g)
+    user.is_staff = True
+    if role == ROLE_STAFF:
+        user.groups.add(staff_g)
+    else:
+        user.groups.add(admin_g)
+    user.save()
+
+
+def _panel_user_row(user) -> dict:
+    return {
+        "id": user.pk,
+        "username": user.username,
+        "first_name": user.first_name,
+        "last_name": user.last_name,
+        "role": panel_role(user),
+        "is_active": user.is_active,
+        "is_superuser": user.is_superuser,
+        "date_joined": user.date_joined,
+    }
+
+
+@extend_schema(tags=["Admin"])
+class AdminPanelUserListView(APIView):
+    permission_classes = [IsStaff]
+
+    def get(self, request):
+        if not is_admin_or_above(request.user):
+            raise PermissionDenied("Only admin or superuser can view users.")
+        qs = User.objects.filter(is_staff=True).order_by("username")
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(username__icontains=q) | Q(first_name__icontains=q) | Q(last_name__icontains=q)
+            )
+        paginator = AdminPagination()
+        page = paginator.paginate_queryset(list(qs), request, view=self)
+        return paginator.get_paginated_response([_panel_user_row(u) for u in page])
+
+    def post(self, request):
+        require_superuser(request)
+        serializer = PanelUserCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        user = User.objects.create_user(
+            username=data["username"],
+            password=data["password"],
+            first_name=data.get("first_name") or "",
+            last_name=data.get("last_name") or "",
+            is_staff=True,
+        )
+        _assign_panel_role(user, data["role"])
+        return Response(_panel_user_row(user), status=status.HTTP_201_CREATED)
+
+
+@extend_schema(tags=["Admin"])
+class AdminPanelUserDetailView(APIView):
+    permission_classes = [IsStaff]
+
+    def patch(self, request, user_id: int):
+        require_superuser(request)
+        user = User.objects.filter(pk=user_id, is_staff=True).first()
+        if not user:
+            return Response({"detail": "User not found."}, status=status.HTTP_404_NOT_FOUND)
+        if user.is_superuser:
+            return Response({"detail": "Cannot edit a superuser here."}, status=status.HTTP_400_BAD_REQUEST)
+        if user.pk == request.user.pk:
+            return Response({"detail": "Cannot edit your own account here."}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = PanelUserUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        if "first_name" in data:
+            user.first_name = data["first_name"]
+        if "last_name" in data:
+            user.last_name = data["last_name"]
+        if "is_active" in data:
+            user.is_active = data["is_active"]
+        if data.get("password"):
+            user.set_password(data["password"])
+        user.save()
+        if "role" in data:
+            _assign_panel_role(user, data["role"])
+        return Response(_panel_user_row(user))
+
+    def delete(self, request, user_id: int):
+        require_superuser(request)
+        user = User.objects.filter(pk=user_id, is_staff=True).first()
+        if not user:
+            return Response({"detail": "User not found."}, status=status.HTTP_404_NOT_FOUND)
+        if user.is_superuser or user.pk == request.user.pk:
+            return Response({"detail": "Cannot delete this user."}, status=status.HTTP_400_BAD_REQUEST)
+        user.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
