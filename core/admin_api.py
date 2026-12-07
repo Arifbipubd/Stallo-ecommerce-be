@@ -1132,13 +1132,23 @@ class AdminOutletSerializer(serializers.ModelSerializer):
         fields = ["id", "name", "phone", "address", "latitude", "longitude", "is_active", "sort_order"]
 
 
+class RoundedCoordField(serializers.DecimalField):
+    """Accept pasted GPS values (many decimals) and round to 6 dp before max_digits check."""
+
+    def to_internal_value(self, data):
+        if data is None or data == "":
+            return None
+        from .geo import parse_coord
+
+        rounded = parse_coord(data)
+        if rounded is None:
+            self.fail("invalid")
+        return super().to_internal_value(rounded)
+
+
 class AdminOutletWriteSerializer(serializers.ModelSerializer):
-    latitude = serializers.DecimalField(
-        max_digits=9, decimal_places=6, required=False, allow_null=True
-    )
-    longitude = serializers.DecimalField(
-        max_digits=9, decimal_places=6, required=False, allow_null=True
-    )
+    latitude = RoundedCoordField(max_digits=9, decimal_places=6, required=False, allow_null=True)
+    longitude = RoundedCoordField(max_digits=9, decimal_places=6, required=False, allow_null=True)
 
     class Meta:
         model = Outlet

@@ -135,11 +135,14 @@ def nearest_outlet_within_radius(address: str, *, radius_km: float | None = None
     return best, round(best_km, 2)
 
 
+_COORD_QUANT = Decimal("0.000001")  # 6 dp ≈ 0.1 m — enough for delivery radius
+
+
 def parse_coord(value) -> Decimal | None:
-    """Parse a form/API latitude or longitude; blank → None."""
+    """Parse a form/API latitude or longitude; blank → None. Rounds long GPS pastes to 6 dp."""
     if value is None or value == "":
         return None
     try:
-        return Decimal(str(value))
+        return Decimal(str(value)).quantize(_COORD_QUANT)
     except Exception:
         return None
