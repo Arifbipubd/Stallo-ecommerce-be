@@ -48,6 +48,7 @@ _AREA_RE = re.compile(
     r"shahjadpur|shahjatpur|motijheel|wari|old\s+dhaka|bashundhara|tejturi\s*bazar|"
     r"pallabi|rupnagar|eastern\s+housing|monipur|kazipara|shewrapara|"
     r"agargaon|cantonment|mohakhali|rampura|malibagh|bailey\s+road|"
+    r"asad\s+gate|asad\s+avenue|"
     r"bti\s+premier\s+plaza|premier\s+plaza"
     r")\b"
 )
@@ -58,6 +59,8 @@ _SPELLING_FIXES = (
     (re.compile(r"(?i)dakshinbadda"), "dakshin badda"),
     (re.compile(r"(?i)shahjatpur"), "shahjadpur"),
     (re.compile(r"(?i)aftabnagar"), "aftab nagar"),
+    (re.compile(r"(?i)asadgate"), "asad gate"),
+    (re.compile(r"(?i)asadavenue"), "asad avenue"),
 )
 # House / road / block labels are noise for OSM — keep area words instead.
 _STRUCT_PART_RE = re.compile(
@@ -198,7 +201,7 @@ def geocode_address(address: str) -> LatLng | None:
     if len(query) < 8:
         return None
 
-    cache_key = f"geocode:v4:{query.lower()}"
+    cache_key = f"geocode:v5:{query.lower()}"
     cached = cache.get(cache_key)
     if cached is not None:
         if cached == "":
