@@ -93,7 +93,7 @@ def haversine_km(a: LatLng, b: LatLng) -> float:
 
 
 def delivery_radius_km() -> float:
-    return float(getattr(settings, "DELIVERY_RADIUS_KM", 3))
+    return float(getattr(settings, "DELIVERY_RADIUS_KM", 4))
 
 
 def _with_dhaka(q: str) -> str:

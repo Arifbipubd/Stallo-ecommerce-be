@@ -160,8 +160,8 @@ On the very first start the menu and outlets are loaded once. After that, nothin
 In admin, open **Today's offers** and set the offer prices.
 
 **Delivery:** each outlet needs **Latitude / Longitude** and a **Delivery areas** list (one neighbourhood
-per line). Delivery is allowed only when the address matches a listed area **and** is within 3 km **by road**
-of that outlet (`DELIVERY_RADIUS_KM`). Seed fills empty area lists from `delivery_areas.json` on API start;
+per line). Delivery is allowed only when the address matches a listed area **and** is within 4 km **by road**
+of that outlet (`DELIVERY_RADIUS_KM`). Seed merges area lists from `delivery_areas.json` on API start;
 edit them anytime in admin.
 
 Place a test order from the site, check it appears under **Orders** in admin, then delete it.
