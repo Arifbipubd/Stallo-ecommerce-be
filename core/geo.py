@@ -41,11 +41,19 @@ _FLOOR_RE = re.compile(
 )
 _AREA_RE = re.compile(
     r"(?i)\b("
-    r"mirpur[-\s]?\d+|dhanmondi|gulshan[-\s]?\d*|banani|uttara|mohammadpur|"
+    r"mirpur[-\s]?\d*|dhanmondi|gulshan[-\s]?\d*|banani|uttara|mohammadpur|"
     r"mogbazar|khilgaon|aftab\s*nagar|bosila|lalmatia|shyamoli|farmgate|"
-    r"badda|motijheel|wari|old\s+dhaka|bashundhara|tejturi\s*bazar"
+    r"badda|motijheel|wari|old\s+dhaka|bashundhara|tejturi\s*bazar|"
+    r"pallabi|rupnagar|eastern\s+housing|monipur|kazipara|shewrapara|"
+    r"agargaon|cantonment|mohakhali|rampura|malibagh|bailey\s+road"
     r")\b"
 )
+# House / road / block labels are noise for OSM — keep area words instead.
+_STRUCT_PART_RE = re.compile(
+    r"(?i)^(house|road|rd\.?|block|plot|flat|holding|sector|lane|ln\.?|avenue|ave\.?)\b"
+)
+# Landmarks after · / bullet / pipe often break geocoding.
+_LANDMARK_SPLIT_RE = re.compile(r"\s*[·•|—–]\s*")
 
 
 class LatLng(NamedTuple):
@@ -79,10 +87,13 @@ def _with_dhaka(q: str) -> str:
 def _geocode_candidates(address: str) -> list[str]:
     """
     Build fallback queries. OSM often misses building/company names but knows areas
-    like Mirpur-10 — so we strip floors and retry with simpler / area-only forms.
+    like Rupnagar / Mirpur — so we strip floors, landmarks after ·, and retry
+    with simpler / area-only forms.
     """
     raw = re.sub(r"\s+", " ", (address or "").strip())
-    cleaned = _FLOOR_RE.sub("", raw)
+    # "… Rupnagar, Eastern Housing · ARSA Lodge" → drop the lodge landmark.
+    without_landmark = _LANDMARK_SPLIT_RE.split(raw, maxsplit=1)[0].strip(" ,")
+    cleaned = _FLOOR_RE.sub("", without_landmark)
     cleaned = re.sub(r"\s*,\s*,+", ", ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,")
 
@@ -99,12 +110,17 @@ def _geocode_candidates(address: str) -> list[str]:
         seen.add(key)
         out.append(q)
 
-    # Prefer simpler queries first — OSM rarely knows floors / office names.
-    area = _AREA_RE.search(cleaned or raw)
-    if area:
+    # Prefer simpler queries first — OSM rarely knows floors / lodge names.
+    for area in _AREA_RE.finditer(cleaned or without_landmark or raw):
         add(_with_dhaka(area.group(0)))
 
     parts = [p.strip() for p in cleaned.split(",") if p.strip()]
+    # Locality parts from the end (skip "House:131", "Road:W/2", "Block:D").
+    place_parts = [p for p in parts if not _STRUCT_PART_RE.match(p)]
+    for p in reversed(place_parts):
+        add(_with_dhaka(p))
+    if len(place_parts) >= 2:
+        add(_with_dhaka(", ".join(place_parts[-2:])))
     if len(parts) >= 2:
         add(_with_dhaka(parts[-1]))
         add(_with_dhaka(", ".join(parts[-2:])))
@@ -114,10 +130,12 @@ def _geocode_candidates(address: str) -> list[str]:
     if cleaned and cleaned.lower() != raw.lower():
         add(_with_dhaka(cleaned))
         add(cleaned)
+    if without_landmark and without_landmark.lower() != raw.lower():
+        add(_with_dhaka(without_landmark))
     add(_with_dhaka(raw))
     add(raw)
 
-    return out[:6]
+    return out[:8]
 
 
 def _nominatim_search(query: str) -> LatLng | None:
@@ -160,7 +178,7 @@ def geocode_address(address: str) -> LatLng | None:
     if len(query) < 8:
         return None
 
-    cache_key = f"geocode:v2:{query.lower()}"
+    cache_key = f"geocode:v3:{query.lower()}"
     cached = cache.get(cache_key)
     if cached is not None:
         if cached == "":
