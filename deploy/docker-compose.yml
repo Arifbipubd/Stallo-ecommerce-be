@@ -117,7 +117,8 @@ services:
       context: ../../stallo-frontend
       args:
         NEXT_PUBLIC_API_URL: https://${DEV_API_DOMAIN:-api.dev.stallofood.com}
-        NEXT_PUBLIC_ACCOUNTS_ENABLED: "true"
+        # Same as production: accounts/login off unless NEXT_PUBLIC_ACCOUNTS_ENABLED=true in .env
+        NEXT_PUBLIC_ACCOUNTS_ENABLED: ${NEXT_PUBLIC_ACCOUNTS_ENABLED:-}
         NEXT_PUBLIC_META_PIXEL_ID: ""
     image: stallo-frontend:dev
     profiles: ["dev"]
