@@ -1,3 +1,5 @@
+import re
+
 from drf_spectacular.utils import OpenApiExample, extend_schema, inline_serializer
 from rest_framework import generics, permissions, serializers, status
 from rest_framework.authtoken.models import Token
@@ -169,13 +171,17 @@ def delivery_check(request):
 
     nearest, distance_km = geo.nearest_outlet_within_radius(address)
     if nearest is not None:
+        outlet_name = nearest.name.strip()
+        # "Mirpur" → "Mirpur Branch"; leave names that already say Branch/Office alone.
+        if not re.search(r"(?i)\b(branch|office|kitchen)\b", outlet_name):
+            outlet_name = f"{outlet_name} Branch"
         return Response(
             {
                 "deliverable": True,
                 "nearest_outlet": {"id": nearest.slug, "name": nearest.name},
                 "distance_km": distance_km,
                 "radius_km": radius,
-                "message": f"We can deliver from {nearest.name} (~{distance_km:g} km by road).",
+                "message": f"We can deliver from {outlet_name}.",
             }
         )
 
