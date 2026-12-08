@@ -533,6 +533,17 @@ class AdminOrderSerializer(serializers.ModelSerializer):
 
 class AdminOrderStatusSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=Order.Status.choices)
+    reason = serializers.CharField(required=False, allow_blank=True, max_length=500)
+
+    def validate(self, attrs):
+        if attrs.get("status") == Order.Status.CANCELLED:
+            reason = (attrs.get("reason") or "").strip()
+            if len(reason) < 3:
+                raise serializers.ValidationError(
+                    {"reason": "Write a short reason when cancelling an order (at least 3 characters)."}
+                )
+            attrs["reason"] = reason
+        return attrs
 
 
 class AdminPagination(PageNumberPagination):
@@ -627,6 +638,7 @@ class AdminOrderDetailView(APIView):
         serializer = AdminOrderStatusSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         new_status = serializer.validated_data["status"]
+        cancel_reason = (serializer.validated_data.get("reason") or "").strip()
         old_status = order.status
         role = panel_role(request.user)
 
@@ -673,11 +685,15 @@ class AdminOrderDetailView(APIView):
             order.status = new_status
             order.save(update_fields=["status", "updated_at"])
             label = dict(Order.Status.choices).get(new_status, new_status)
+            if new_status == Order.Status.CANCELLED and cancel_reason:
+                activity_message = f"Cancelled: {cancel_reason}"
+            else:
+                activity_message = f"Status changed to {label}"
             log_order_activity(
                 order,
                 from_status=old_status,
                 to_status=new_status,
-                message=f"Status changed to {label}",
+                message=activity_message,
                 actor=actor,
             )
             order = self.get_object(order_id)
