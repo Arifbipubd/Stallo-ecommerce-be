@@ -113,6 +113,24 @@ def _client_ip(request) -> str:
     return forwarded or (request.META.get("REMOTE_ADDR") or "")[:64]
 
 
+def _actor_name(request) -> str:
+    user = getattr(request, "user", None)
+    if user and getattr(user, "is_authenticated", False):
+        return (user.get_username() or "").strip()
+    return ""
+
+
+def _audit(request, *, action: str, message: str, target: str = "") -> None:
+    """Write one row to the superuser Activity feed."""
+    log_panel_activity(
+        action=action,
+        actor_username=_actor_name(request),
+        target_username=target,
+        message=message,
+        ip_address=_client_ip(request),
+    )
+
+
 def _admin_search(qs, request, fields: list[str]):
     """Filter a queryset by `?q=` across the given icontains fields."""
     q = (request.query_params.get("q") or "").strip()
@@ -695,6 +713,14 @@ class AdminOrderDetailView(APIView):
                 message=activity_message,
                 actor=actor,
             )
+            old_label = dict(Order.Status.choices).get(old_status, old_status)
+            _audit(
+                request,
+                action=PanelActivity.Action.ORDER_STATUS,
+                target=order.public_id,
+                message=f"{actor} · order {order.public_id}: {old_label} → {label}"
+                + (f" ({cancel_reason})" if new_status == Order.Status.CANCELLED and cancel_reason else ""),
+            )
             order = self.get_object(order_id)
         return Response(AdminOrderSerializer(order, context={"request": request}).data)
 
@@ -737,6 +763,12 @@ class AdminCategoryListView(RequireAdminWriteMixin, generics.ListCreateAPIView):
         serializer = AdminCategoryWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         category = serializer.save()
+        _audit(
+            request,
+            action=PanelActivity.Action.CATEGORY_CREATE,
+            target=category.slug,
+            message=f"Added category “{category.name}”",
+        )
         return Response(AdminCategorySerializer(category).data, status=status.HTTP_201_CREATED)
 
 
@@ -751,6 +783,12 @@ class AdminCategoryDetailView(RequireAdminWriteMixin, APIView):
         serializer = AdminCategoryWriteSerializer(category, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        _audit(
+            request,
+            action=PanelActivity.Action.CATEGORY_UPDATE,
+            target=category.slug,
+            message=f"Updated category “{category.name}”",
+        )
         return Response(AdminCategorySerializer(category).data)
 
     def delete(self, request, slug: str):
@@ -762,7 +800,15 @@ class AdminCategoryDetailView(RequireAdminWriteMixin, APIView):
                 {"detail": "Remove or reassign menu items in this category first."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        name = category.name
+        cat_slug = category.slug
         category.delete()
+        _audit(
+            request,
+            action=PanelActivity.Action.CATEGORY_DELETE,
+            target=cat_slug,
+            message=f"Deleted category “{name}”",
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -879,6 +925,12 @@ class AdminMenuListView(RequireAdminWriteMixin, generics.ListCreateAPIView):
         serializer = AdminMenuItemWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         item = serializer.save()
+        _audit(
+            request,
+            action=PanelActivity.Action.MENU_CREATE,
+            target=item.slug,
+            message=f"Added menu item “{item.name}” (৳{item.price})",
+        )
         return Response(
             AdminMenuItemSerializer(item, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
@@ -908,13 +960,26 @@ class AdminMenuDetailView(RequireAdminWriteMixin, APIView):
         serializer.save()
         # Re-read with category/offer so the list payload isn't stale after a change.
         item = self.get_object(slug) or item
+        _audit(
+            request,
+            action=PanelActivity.Action.MENU_UPDATE,
+            target=item.slug,
+            message=f"Updated menu item “{item.name}”",
+        )
         return Response(AdminMenuItemSerializer(item, context={"request": request}).data)
 
     def delete(self, request, slug: str):
         item = self.get_object(slug)
         if not item:
             return Response({"detail": "Menu item not found."}, status=status.HTTP_404_NOT_FOUND)
+        name, item_slug = item.name, item.slug
         item.delete()
+        _audit(
+            request,
+            action=PanelActivity.Action.MENU_DELETE,
+            target=item_slug,
+            message=f"Deleted menu item “{name}”",
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -1042,6 +1107,14 @@ class AdminOfferListView(RequireAdminWriteMixin, generics.ListCreateAPIView):
         serializer = AdminOfferCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         offer = serializer.save()
+        item_name = offer.menu_item.name if offer.menu_item_id else "item"
+        _audit(
+            request,
+            action=PanelActivity.Action.OFFER_CREATE,
+            target=getattr(offer.menu_item, "slug", "") or str(offer.pk),
+            message=f"Added offer on “{item_name}”"
+            + (f" (৳{offer.offer_price})" if offer.offer_price is not None else ""),
+        )
         return Response(AdminOfferSerializer(offer).data, status=status.HTTP_201_CREATED)
 
 
@@ -1056,13 +1129,29 @@ class AdminOfferDetailView(RequireAdminWriteMixin, APIView):
         serializer = AdminOfferSerializer(offer, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        item_name = offer.menu_item.name if offer.menu_item_id else "item"
+        _audit(
+            request,
+            action=PanelActivity.Action.OFFER_UPDATE,
+            target=getattr(offer.menu_item, "slug", "") or str(offer.pk),
+            message=f"Updated offer on “{item_name}”"
+            + (f" (৳{offer.offer_price})" if offer.offer_price is not None else ""),
+        )
         return Response(AdminOfferSerializer(offer).data)
 
     def delete(self, request, pk: int):
-        offer = TodaysOffer.objects.filter(pk=pk).first()
+        offer = TodaysOffer.objects.select_related("menu_item").filter(pk=pk).first()
         if not offer:
             return Response({"detail": "Offer not found."}, status=status.HTTP_404_NOT_FOUND)
+        item_name = offer.menu_item.name if offer.menu_item_id else "item"
+        target = getattr(offer.menu_item, "slug", "") or str(offer.pk)
         offer.delete()
+        _audit(
+            request,
+            action=PanelActivity.Action.OFFER_DELETE,
+            target=target,
+            message=f"Deleted offer on “{item_name}”",
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -1111,6 +1200,12 @@ class AdminAddOnListView(RequireAdminWriteMixin, generics.ListCreateAPIView):
         serializer = AdminAddOnWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         addon = serializer.save()
+        _audit(
+            request,
+            action=PanelActivity.Action.ADDON_CREATE,
+            target=addon.slug or str(addon.pk),
+            message=f"Added add-on “{addon.name}” (৳{addon.price})",
+        )
         return Response(
             AdminAddOnSerializer(addon, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
@@ -1129,13 +1224,26 @@ class AdminAddOnDetailView(RequireAdminWriteMixin, APIView):
         serializer = AdminAddOnWriteSerializer(addon, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        _audit(
+            request,
+            action=PanelActivity.Action.ADDON_UPDATE,
+            target=addon.slug or str(addon.pk),
+            message=f"Updated add-on “{addon.name}”",
+        )
         return Response(AdminAddOnSerializer(addon, context={"request": request}).data)
 
     def delete(self, request, pk: int):
         addon = AddOn.objects.filter(pk=pk).first()
         if not addon:
             return Response({"detail": "Add-on not found."}, status=status.HTTP_404_NOT_FOUND)
+        name, target = addon.name, addon.slug or str(addon.pk)
         addon.delete()
+        _audit(
+            request,
+            action=PanelActivity.Action.ADDON_DELETE,
+            target=target,
+            message=f"Deleted add-on “{name}”",
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -1213,6 +1321,12 @@ class AdminOutletListView(generics.ListCreateAPIView):
         serializer = AdminOutletWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         outlet = serializer.save()
+        _audit(
+            request,
+            action=PanelActivity.Action.OUTLET_CREATE,
+            target=outlet.slug,
+            message=f"Added outlet “{outlet.name}”",
+        )
         return Response(AdminOutletSerializer(outlet).data, status=status.HTTP_201_CREATED)
 
 
@@ -1227,13 +1341,26 @@ class AdminOutletDetailView(APIView):
         serializer = AdminOutletWriteSerializer(outlet, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        _audit(
+            request,
+            action=PanelActivity.Action.OUTLET_UPDATE,
+            target=outlet.slug,
+            message=f"Updated outlet “{outlet.name}”",
+        )
         return Response(AdminOutletSerializer(outlet).data)
 
     def delete(self, request, slug: str):
         outlet = Outlet.objects.filter(slug=slug).first()
         if not outlet:
             return Response({"detail": "Outlet not found."}, status=status.HTTP_404_NOT_FOUND)
+        name, out_slug = outlet.name, outlet.slug
         outlet.delete()
+        _audit(
+            request,
+            action=PanelActivity.Action.OUTLET_DELETE,
+            target=out_slug,
+            message=f"Deleted outlet “{name}”",
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -1505,7 +1632,7 @@ class IsSuperuserOnly(permissions.BasePermission):
 
 @extend_schema(tags=["Admin"])
 class AdminPanelActivityListView(APIView):
-    """Superuser-only audit log of panel logins and user admin actions."""
+    """Superuser-only audit log of panel actions (orders, menu, users, auth, …)."""
 
     permission_classes = [IsSuperuserOnly]
 

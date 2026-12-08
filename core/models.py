@@ -468,7 +468,7 @@ def log_order_activity(
 
 
 class PanelActivity(models.Model):
-    """Audit trail of panel user actions (login, logout, password, user admin)."""
+    """Audit trail of panel actions (auth, users, orders, menu, outlets, …)."""
 
     class Action(models.TextChoices):
         LOGIN = "login", "Logged in"
@@ -478,9 +478,26 @@ class PanelActivity(models.Model):
         USER_CREATE = "user_create", "Created user"
         USER_UPDATE = "user_update", "Updated user"
         USER_DELETE = "user_delete", "Deleted user"
+        ORDER_STATUS = "order_status", "Changed order status"
+        MENU_CREATE = "menu_create", "Added menu item"
+        MENU_UPDATE = "menu_update", "Updated menu item"
+        MENU_DELETE = "menu_delete", "Deleted menu item"
+        CATEGORY_CREATE = "category_create", "Added category"
+        CATEGORY_UPDATE = "category_update", "Updated category"
+        CATEGORY_DELETE = "category_delete", "Deleted category"
+        OFFER_CREATE = "offer_create", "Added offer"
+        OFFER_UPDATE = "offer_update", "Updated offer"
+        OFFER_DELETE = "offer_delete", "Deleted offer"
+        ADDON_CREATE = "addon_create", "Added add-on"
+        ADDON_UPDATE = "addon_update", "Updated add-on"
+        ADDON_DELETE = "addon_delete", "Deleted add-on"
+        OUTLET_CREATE = "outlet_create", "Added outlet"
+        OUTLET_UPDATE = "outlet_update", "Updated outlet"
+        OUTLET_DELETE = "outlet_delete", "Deleted outlet"
 
     action = models.CharField(max_length=32, choices=Action.choices)
     actor_username = models.CharField(max_length=150, blank=True, default="")
+    # Username, order id, menu name, outlet name, etc.
     target_username = models.CharField(max_length=150, blank=True, default="")
     message = models.CharField(max_length=240)
     ip_address = models.CharField(max_length=64, blank=True, default="")
