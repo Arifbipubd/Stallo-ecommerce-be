@@ -36,17 +36,27 @@ _FLOOR_RE = re.compile(
     r"(?i)\b("
     r"\d+(?:st|nd|rd|th)?\s*floor|floor\s*\d+|level\s*\d+|l\d+|"
     r"apt\.?\s*\d+|apartment\s*\d+|suite\s*\d+|room\s*\d+|"
-    r"operation\s+hub"
+    r"flat[-\s]?[a-z0-9]+|tower\s*\d+|operation\s+hub"
     r")\b[,\s]*"
 )
 _AREA_RE = re.compile(
     r"(?i)\b("
     r"mirpur[-\s]?\d*|dhanmondi|gulshan[-\s]?\d*|banani|uttara|mohammadpur|"
     r"mogbazar|khilgaon|aftab\s*nagar|bosila|lalmatia|shyamoli|farmgate|"
-    r"badda|motijheel|wari|old\s+dhaka|bashundhara|tejturi\s*bazar|"
+    r"uttar\s*badda|madhya\s*badda|dakshin\s*badda|badda|"
+    r"shahjadpur|shahjatpur|motijheel|wari|old\s+dhaka|bashundhara|tejturi\s*bazar|"
     r"pallabi|rupnagar|eastern\s+housing|monipur|kazipara|shewrapara|"
-    r"agargaon|cantonment|mohakhali|rampura|malibagh|bailey\s+road"
+    r"agargaon|cantonment|mohakhali|rampura|malibagh|bailey\s+road|"
+    r"bti\s+premier\s+plaza|premier\s+plaza"
     r")\b"
+)
+# Glued / misspelled locality spellings people type without spaces.
+_SPELLING_FIXES = (
+    (re.compile(r"(?i)uttarbadda"), "uttar badda"),
+    (re.compile(r"(?i)madhyabadda"), "madhya badda"),
+    (re.compile(r"(?i)dakshinbadda"), "dakshin badda"),
+    (re.compile(r"(?i)shahjatpur"), "shahjadpur"),
+    (re.compile(r"(?i)aftabnagar"), "aftab nagar"),
 )
 # House / road / block labels are noise for OSM — keep area words instead.
 _STRUCT_PART_RE = re.compile(
@@ -54,6 +64,13 @@ _STRUCT_PART_RE = re.compile(
 )
 # Landmarks after · / bullet / pipe often break geocoding.
 _LANDMARK_SPLIT_RE = re.compile(r"\s*[·•|—–]\s*")
+
+
+def _normalize_spelling(text: str) -> str:
+    out = text
+    for pattern, repl in _SPELLING_FIXES:
+        out = pattern.sub(repl, out)
+    return out
 
 
 class LatLng(NamedTuple):
@@ -91,11 +108,13 @@ def _geocode_candidates(address: str) -> list[str]:
     with simpler / area-only forms.
     """
     raw = re.sub(r"\s+", " ", (address or "").strip())
+    raw = _normalize_spelling(raw)
     # "… Rupnagar, Eastern Housing · ARSA Lodge" → drop the lodge landmark.
     without_landmark = _LANDMARK_SPLIT_RE.split(raw, maxsplit=1)[0].strip(" ,")
     cleaned = _FLOOR_RE.sub("", without_landmark)
     cleaned = re.sub(r"\s*,\s*,+", ", ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,")
+    cleaned = _normalize_spelling(cleaned)
 
     out: list[str] = []
     seen: set[str] = set()
@@ -178,7 +197,7 @@ def geocode_address(address: str) -> LatLng | None:
     if len(query) < 8:
         return None
 
-    cache_key = f"geocode:v3:{query.lower()}"
+    cache_key = f"geocode:v4:{query.lower()}"
     cached = cache.get(cache_key)
     if cached is not None:
         if cached == "":
