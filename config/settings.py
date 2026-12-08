@@ -264,7 +264,7 @@ if env_bool('DJANGO_BEHIND_PROXY'):
 # Keep in sync with `deliveryFee` in the storefront's src/data/site.ts.
 DELIVERY_FEE = int(os.getenv('DELIVERY_FEE', '80'))
 # Max distance (km) from an outlet pin for delivery. Addresses outside this get takeaway only.
-DELIVERY_RADIUS_KM = float(os.getenv('DELIVERY_RADIUS_KM', '4'))
+DELIVERY_RADIUS_KM = float(os.getenv('DELIVERY_RADIUS_KM', '3'))
 
 # Order confirmation emails (customer + company).
 # Prefer Amazon SES when USE_SES=true (uses boto3 + the same IAM role / AWS keys as S3).
