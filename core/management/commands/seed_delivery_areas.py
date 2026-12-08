@@ -1,4 +1,4 @@
-"""Fill empty outlet.delivery_areas from fixtures/delivery_areas.json (safe to re-run)."""
+"""Merge fixture delivery areas onto outlets (adds missing lines; safe to re-run)."""
 
 from __future__ import annotations
 
@@ -13,13 +13,13 @@ AREAS_FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "delivery_are
 
 
 class Command(BaseCommand):
-    help = "Seed delivery area lists onto outlets that still have an empty list."
+    help = "Merge delivery area lists from the fixture onto outlets (keeps admin-added lines)."
 
     def add_arguments(self, parser):
         parser.add_argument(
             "--force",
             action="store_true",
-            help="Overwrite existing delivery_areas from the fixture.",
+            help="Replace delivery_areas entirely with the fixture list.",
         )
 
     def handle(self, *args, **options):
@@ -30,11 +30,24 @@ class Command(BaseCommand):
             if outlet is None:
                 self.stdout.write(self.style.WARNING(f"Skip missing outlet: {slug}"))
                 continue
-            text = "\n".join(lines)
-            if not options["force"] and (outlet.delivery_areas or "").strip():
+
+            fixture_lines = [ln.strip() for ln in lines if ln.strip()]
+            if options["force"]:
+                merged = fixture_lines
+            else:
+                existing = [ln.strip() for ln in (outlet.delivery_areas or "").splitlines() if ln.strip()]
+                seen = {ln.casefold() for ln in existing}
+                merged = list(existing)
+                for ln in fixture_lines:
+                    if ln.casefold() not in seen:
+                        merged.append(ln)
+                        seen.add(ln.casefold())
+
+            text = "\n".join(merged)
+            if text == (outlet.delivery_areas or "").strip():
                 continue
             outlet.delivery_areas = text
             outlet.save(update_fields=["delivery_areas"])
             updated += 1
-            self.stdout.write(f"  {slug}: {len(lines)} areas")
+            self.stdout.write(f"  {slug}: {len(merged)} areas")
         self.stdout.write(self.style.SUCCESS(f"Updated delivery areas on {updated} outlet(s)."))

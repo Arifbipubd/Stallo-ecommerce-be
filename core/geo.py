@@ -359,18 +359,21 @@ def nearest_outlet_within_radius(address: str, *, radius_km: float | None = None
 def delivery_reject_message(address: str, *, radius_km: float | None = None) -> str:
     """
     Human message when delivery is not allowed (address was already geocodable).
-    Distinguishes “not in our area list” vs “too far by road”.
+    Distinguishes “not in our area list” vs “too far by road” vs “outlet pin missing”.
     """
     from .models import Outlet
 
     limit = delivery_radius_km() if radius_km is None else float(radius_km)
     point = geocode_address(address)
-    qs = Outlet.objects.filter(is_active=True).exclude(latitude__isnull=True).exclude(longitude__isnull=True)
 
     area_hits = []
-    for outlet in qs:
-        if matched_delivery_area(outlet, address) is not None:
-            area_hits.append(outlet)
+    area_hits_with_pin = []
+    for outlet in Outlet.objects.filter(is_active=True):
+        if matched_delivery_area(outlet, address) is None:
+            continue
+        area_hits.append(outlet)
+        if outlet.has_coordinates:
+            area_hits_with_pin.append(outlet)
 
     if not area_hits:
         return (
@@ -378,10 +381,13 @@ def delivery_reject_message(address: str, *, radius_km: float | None = None) -> 
             "Please choose takeaway, or use an address in one of our listed neighbourhoods."
         )
 
+    if not area_hits_with_pin:
+        return "Delivery is temporarily unavailable for that area. Please choose takeaway, or call us to order."
+
     if point is None:
         return "We couldn't find that address. Add more detail, or choose takeaway."
 
-    # Area matched but every hit was outside the road radius (or routing failed).
+    # Area matched but every pinned hit was outside the road radius (or routing failed).
     return (
         f"Sorry, we only deliver within {limit:g} km of our outlets in that area. "
         "Please choose takeaway, or use an address closer to a branch."

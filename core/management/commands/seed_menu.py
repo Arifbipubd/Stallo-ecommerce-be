@@ -59,11 +59,20 @@ class Command(BaseCommand):
                     "sort_order": order,
                 },
             )
-            # Fill delivery areas only when empty so admin edits are kept.
-            area_lines = areas_by_slug.get(outlet["id"]) or []
-            if area_lines and not (obj.delivery_areas or "").strip():
-                obj.delivery_areas = "\n".join(area_lines)
-                obj.save(update_fields=["delivery_areas"])
+            # Merge fixture areas; keep any lines the admin already added.
+            area_lines = [ln.strip() for ln in (areas_by_slug.get(outlet["id"]) or []) if ln.strip()]
+            if area_lines:
+                existing = [ln.strip() for ln in (obj.delivery_areas or "").splitlines() if ln.strip()]
+                seen = {ln.casefold() for ln in existing}
+                merged = list(existing)
+                for ln in area_lines:
+                    if ln.casefold() not in seen:
+                        merged.append(ln)
+                        seen.add(ln.casefold())
+                text = "\n".join(merged)
+                if text != (obj.delivery_areas or "").strip():
+                    obj.delivery_areas = text
+                    obj.save(update_fields=["delivery_areas"])
         if not TodaysOffer.objects.exists():  # never refill after the admin has made their own picks
             for order, slug in enumerate(STARTER_OFFERS):
                 item = MenuItem.objects.filter(slug=slug).first()
