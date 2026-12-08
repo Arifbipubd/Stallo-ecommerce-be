@@ -11,6 +11,9 @@ else
   python manage.py seed_menu
 fi
 
+# Fill empty delivery area lists (never overwrites admin edits).
+python manage.py seed_delivery_areas
+
 # Optional: create an admin login from env vars (skipped if it already exists).
 if [ -n "$DJANGO_SUPERUSER_USERNAME" ] && [ -n "$DJANGO_SUPERUSER_PASSWORD" ]; then
   python manage.py shell -c "

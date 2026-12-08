@@ -159,10 +159,10 @@ The first build takes several minutes. Then:
 On the very first start the menu and outlets are loaded once. After that, nothing overwrites your admin edits.
 In admin, open **Today's offers** and set the offer prices.
 
-**Delivery radius:** each outlet needs **Latitude** and **Longitude** in the admin panel (Outlets). Without
-those pins, delivery orders are blocked and customers are asked to choose takeaway. Default radius is
-3 km **by road** (`DELIVERY_RADIUS_KM` in `.env`), measured with OpenStreetMap routing — not straight-line
-map distance (Dhaka roads are often much longer than crow-flies).
+**Delivery:** each outlet needs **Latitude / Longitude** and a **Delivery areas** list (one neighbourhood
+per line). Delivery is allowed only when the address matches a listed area **and** is within 3 km **by road**
+of that outlet (`DELIVERY_RADIUS_KM`). Seed fills empty area lists from `delivery_areas.json` on API start;
+edit them anytime in admin.
 
 Place a test order from the site, check it appears under **Orders** in admin, then delete it.
 

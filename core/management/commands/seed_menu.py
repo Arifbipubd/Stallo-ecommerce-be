@@ -21,6 +21,7 @@ STARTER_OFFERS = ["bucket-26", "bogo-burger", "pkg-3", "pkg-10"]
 STARTER_ADDONS = ["fries", "wrap", "nuggets", "pops", "hot-wings", "garlic-wings"]
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "menu.json"
+AREAS_FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "delivery_areas.json"
 
 
 class Command(BaseCommand):
@@ -28,6 +29,9 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        areas_by_slug = {}
+        if AREAS_FIXTURE.exists():
+            areas_by_slug = json.loads(AREAS_FIXTURE.read_text(encoding="utf-8"))
 
         categories = {}
         for order, (slug, name) in enumerate(CATEGORY_NAMES.items()):
@@ -46,7 +50,7 @@ class Command(BaseCommand):
                 },
             )
         for order, outlet in enumerate(data["outlets"]):
-            Outlet.objects.update_or_create(
+            obj, _ = Outlet.objects.update_or_create(
                 slug=outlet["id"],
                 defaults={
                     "name": outlet["name"],
@@ -55,6 +59,11 @@ class Command(BaseCommand):
                     "sort_order": order,
                 },
             )
+            # Fill delivery areas only when empty so admin edits are kept.
+            area_lines = areas_by_slug.get(outlet["id"]) or []
+            if area_lines and not (obj.delivery_areas or "").strip():
+                obj.delivery_areas = "\n".join(area_lines)
+                obj.save(update_fields=["delivery_areas"])
         if not TodaysOffer.objects.exists():  # never refill after the admin has made their own picks
             for order, slug in enumerate(STARTER_OFFERS):
                 item = MenuItem.objects.filter(slug=slug).first()

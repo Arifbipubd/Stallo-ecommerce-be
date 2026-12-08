@@ -1,10 +1,11 @@
 """
 Delivery distance helpers: Nominatim geocoding + road distance (OSRM).
 
-Outlets need latitude/longitude set in admin. Customer addresses are geocoded
-server-side; delivery is limited to DELIVERY_RADIUS_KM of driving distance
-(not straight-line) from an outlet. Haversine is only used to skip outlets that
-are already too far as the crow flies.
+Delivery requires BOTH:
+  1) the address matches an outlet's delivery_areas (one name per line), and
+  2) road distance to that outlet's pin is ≤ DELIVERY_RADIUS_KM.
+
+Haversine only skips outlets that are already too far as the crow flies.
 """
 
 from __future__ import annotations
@@ -282,12 +283,43 @@ def delivery_distance_km(a: LatLng, b: LatLng) -> float | None:
     return round(haversine_km(a, b) * 1.5, 2)
 
 
+def normalize_match_text(text: str) -> str:
+    """Lowercase, spelling fixes, hyphens → spaces — for area substring matching."""
+    t = _normalize_spelling(text or "")
+    t = t.lower()
+    t = re.sub(r"[-_/·•|]+", " ", t)
+    t = re.sub(r"[^\w\s]", " ", t, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def area_matches_address(area: str, address_norm: str) -> bool:
+    a = normalize_match_text(area)
+    if len(a) < 2 or not address_norm:
+        return False
+    # Short labels (e.g. "A Block") need word boundaries to avoid noise.
+    if len(a) <= 5:
+        return re.search(rf"(?<!\w){re.escape(a)}(?!\w)", address_norm) is not None
+    return a in address_norm
+
+
+def matched_delivery_area(outlet, address: str) -> str | None:
+    """Longest matching delivery area line for this outlet, or None."""
+    areas = getattr(outlet, "delivery_area_list", lambda: [])()
+    if not areas:
+        return None
+    address_norm = normalize_match_text(address)
+    hits = [area for area in areas if area_matches_address(area, address_norm)]
+    if not hits:
+        return None
+    hits.sort(key=lambda s: len(normalize_match_text(s)), reverse=True)
+    return hits[0]
+
+
 def nearest_outlet_within_radius(address: str, *, radius_km: float | None = None):
     """
-    Geocode `address` and find the nearest active outlet within driving radius.
-
-    Straight-line distance filters out far outlets first (road ≥ crow-flies).
-    Final ranking uses road distance when OSRM is available.
+    Geocode `address` and find the nearest active outlet that:
+      - has a delivery_areas text match, and
+      - is within driving radius of the customer pin.
 
     Returns (outlet, distance_km) or (None, None).
     """
@@ -300,7 +332,10 @@ def nearest_outlet_within_radius(address: str, *, radius_km: float | None = None
     limit = delivery_radius_km() if radius_km is None else float(radius_km)
     best = None
     best_km = None
-    for outlet in Outlet.objects.filter(is_active=True).exclude(latitude__isnull=True).exclude(longitude__isnull=True):
+    qs = Outlet.objects.filter(is_active=True).exclude(latitude__isnull=True).exclude(longitude__isnull=True)
+    for outlet in qs:
+        if matched_delivery_area(outlet, address) is None:
+            continue
         op = outlet_point(outlet)
         if op is None:
             continue
@@ -316,6 +351,38 @@ def nearest_outlet_within_radius(address: str, *, radius_km: float | None = None
     if best is None:
         return None, None
     return best, round(best_km, 2)
+
+
+def delivery_reject_message(address: str, *, radius_km: float | None = None) -> str:
+    """
+    Human message when delivery is not allowed (address was already geocodable).
+    Distinguishes “not in our area list” vs “too far by road”.
+    """
+    from .models import Outlet
+
+    limit = delivery_radius_km() if radius_km is None else float(radius_km)
+    point = geocode_address(address)
+    qs = Outlet.objects.filter(is_active=True).exclude(latitude__isnull=True).exclude(longitude__isnull=True)
+
+    area_hits = []
+    for outlet in qs:
+        if matched_delivery_area(outlet, address) is not None:
+            area_hits.append(outlet)
+
+    if not area_hits:
+        return (
+            "Sorry, that address is outside our delivery areas. "
+            "Please choose takeaway, or use an address in one of our listed neighbourhoods."
+        )
+
+    if point is None:
+        return "We couldn't find that address. Add more detail, or choose takeaway."
+
+    # Area matched but every hit was outside the road radius (or routing failed).
+    return (
+        f"Sorry, we only deliver within {limit:g} km of our outlets in that area. "
+        "Please choose takeaway, or use an address closer to a branch."
+    )
 
 
 _COORD_QUANT = Decimal("0.000001")  # 6 dp ≈ 0.1 m — enough for delivery radius

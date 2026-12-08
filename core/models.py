@@ -274,6 +274,12 @@ class Outlet(models.Model):
     # Used to enforce the delivery radius. Leave empty until set in the admin panel.
     latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
     longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    # One area name per line. Delivery needs a match here AND ≤ DELIVERY_RADIUS_KM by road.
+    delivery_areas = models.TextField(
+        blank=True,
+        default="",
+        help_text="Neighbourhoods this outlet delivers to, one per line. Required together with the map pin radius.",
+    )
     is_active = models.BooleanField(default=True)
     sort_order = models.PositiveIntegerField(default=0)
 
@@ -286,6 +292,9 @@ class Outlet(models.Model):
     @property
     def has_coordinates(self) -> bool:
         return self.latitude is not None and self.longitude is not None
+
+    def delivery_area_list(self) -> list[str]:
+        return [line.strip() for line in (self.delivery_areas or "").splitlines() if line.strip()]
 
 
 class Customer(models.Model):

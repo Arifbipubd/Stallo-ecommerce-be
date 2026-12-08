@@ -158,7 +158,10 @@ def delivery_check(request):
             }
         )
 
-    if not Outlet.objects.filter(is_active=True, latitude__isnull=False, longitude__isnull=False).exists():
+    ready = Outlet.objects.filter(is_active=True, latitude__isnull=False, longitude__isnull=False).exclude(
+        delivery_areas=""
+    )
+    if not ready.exists():
         return Response(
             {
                 "deliverable": False,
@@ -202,10 +205,7 @@ def delivery_check(request):
             "nearest_outlet": None,
             "distance_km": None,
             "radius_km": radius,
-            "message": (
-                f"Sorry, we only deliver within {radius:g} km of our outlets. "
-                "Please choose takeaway, or use an address closer to a branch."
-            ),
+            "message": geo.delivery_reject_message(address, radius_km=radius),
         }
     )
 

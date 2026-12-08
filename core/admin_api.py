@@ -1144,7 +1144,17 @@ class AdminOutletSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Outlet
-        fields = ["id", "name", "phone", "address", "latitude", "longitude", "is_active", "sort_order"]
+        fields = [
+            "id",
+            "name",
+            "phone",
+            "address",
+            "latitude",
+            "longitude",
+            "delivery_areas",
+            "is_active",
+            "sort_order",
+        ]
 
 
 class RoundedCoordField(serializers.DecimalField):
@@ -1167,7 +1177,16 @@ class AdminOutletWriteSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Outlet
-        fields = ["name", "phone", "address", "latitude", "longitude", "is_active", "sort_order"]
+        fields = [
+            "name",
+            "phone",
+            "address",
+            "latitude",
+            "longitude",
+            "delivery_areas",
+            "is_active",
+            "sort_order",
+        ]
 
     def create(self, validated_data):
         outlet = Outlet(**validated_data)
