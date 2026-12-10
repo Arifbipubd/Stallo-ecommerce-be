@@ -589,8 +589,8 @@ class AdminOrderListView(generics.ListAPIView):
 @extend_schema(tags=["Admin"])
 class AdminOrderAlertsView(APIView):
     """
-    Lightweight pending-order feed for the admin notification bell.
-    Smaller payload than the full orders list — meant for frequent polling.
+    Lightweight feed for the admin notification bell: pending orders + unread feedback.
+    Smaller payload than full list endpoints — meant for frequent polling.
     """
 
     permission_classes = [IsStaff]
@@ -630,7 +630,32 @@ class AdminOrderAlertsView(APIView):
                     "image": image,
                 }
             )
-        return Response({"count": pending_total, "results": results})
+
+        feedback = []
+        feedback_unread = 0
+        if is_admin_or_above(request.user):
+            fb_qs = CustomerFeedback.objects.filter(is_read=False)
+            feedback_unread = fb_qs.count()
+            for row in fb_qs.order_by("-created_at")[:15]:
+                feedback.append(
+                    {
+                        "id": row.pk,
+                        "name": row.name,
+                        "phone": row.phone or "",
+                        "message": (row.message or "")[:160],
+                        "image": _feedback_image_url(row, request),
+                        "created_at": row.created_at,
+                    }
+                )
+
+        return Response(
+            {
+                "count": pending_total,
+                "results": results,
+                "feedback_unread": feedback_unread,
+                "feedback": feedback,
+            }
+        )
 
 
 @extend_schema(tags=["Admin"], request=AdminOrderStatusSerializer, responses={200: AdminOrderSerializer})
