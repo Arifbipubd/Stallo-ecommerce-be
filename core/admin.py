@@ -267,3 +267,23 @@ class CustomerFeedbackAdmin(admin.ModelAdmin):
     list_filter = ("is_read", "rating", "created_at")
     search_fields = ("name", "phone", "email", "message")
     readonly_fields = ("created_at",)
+
+    def _allowed(self, request) -> bool:
+        from .admin_api import is_admin_or_above
+
+        return bool(request.user.is_active and request.user.is_staff and is_admin_or_above(request.user))
+
+    def has_module_permission(self, request):
+        return self._allowed(request)
+
+    def has_view_permission(self, request, obj=None):
+        return self._allowed(request)
+
+    def has_change_permission(self, request, obj=None):
+        return self._allowed(request)
+
+    def has_delete_permission(self, request, obj=None):
+        return self._allowed(request)
+
+    def has_add_permission(self, request):
+        return False
