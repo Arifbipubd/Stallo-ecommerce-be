@@ -4,6 +4,7 @@ from drf_spectacular.utils import OpenApiExample, extend_schema, inline_serializ
 from rest_framework import generics, permissions, serializers, status
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import api_view
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
@@ -403,3 +404,59 @@ class AddressDetailView(_MyAddresses, generics.RetrieveUpdateDestroyAPIView):
             if nxt:
                 nxt.is_default = True
                 nxt.save(update_fields=["is_default"])
+
+
+# --- public feedback ---------------------------------------------------------
+
+class FeedbackCreateSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=120)
+    phone = serializers.CharField(required=False, allow_blank=True, max_length=20, default="")
+    email = serializers.EmailField(required=False, allow_blank=True, default="")
+    message = serializers.CharField(max_length=2000)
+    rating = serializers.IntegerField(required=False, allow_null=True, min_value=1, max_value=5)
+    image = serializers.ImageField(required=False, allow_null=True)
+
+    def validate_name(self, value):
+        name = (value or "").strip()
+        if len(name) < 2:
+            raise serializers.ValidationError("Please enter your name.")
+        return name
+
+    def validate_message(self, value):
+        message = (value or "").strip()
+        if len(message) < 10:
+            raise serializers.ValidationError("Please write a bit more detail (at least 10 characters).")
+        return message
+
+
+@extend_schema(tags=["Feedback"], summary="Submit customer feedback")
+class FeedbackCreateView(APIView):
+    """Public form: name + message required; optional phone, email, rating, photo."""
+
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+    parser_classes = [JSONParser, MultiPartParser, FormParser]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "orders"
+
+    def post(self, request):
+        from .models import CustomerFeedback
+
+        serializer = FeedbackCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        feedback = CustomerFeedback(
+            name=data["name"],
+            phone=(data.get("phone") or "").strip(),
+            email=(data.get("email") or "").strip(),
+            message=data["message"],
+            rating=data.get("rating"),
+        )
+        image = data.get("image")
+        if image:
+            feedback.image = image
+        feedback.save()
+        return Response(
+            {"id": feedback.pk, "message": "Thanks — we got your feedback."},
+            status=status.HTTP_201_CREATED,
+        )

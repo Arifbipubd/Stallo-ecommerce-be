@@ -11,6 +11,7 @@ urlpatterns = [
     path("outlets/", views.OutletListView.as_view(), name="outlets"),
     path("pickup-slots/", views.pickup_slots, name="pickup-slots"),
     path("delivery-check/", views.delivery_check, name="delivery-check"),
+    path("feedback/", views.FeedbackCreateView.as_view(), name="feedback-create"),
     path("orders/", views.OrderCreateView.as_view(), name="order-create"),
     path("payments/sslcommerz/success/", payments.ssl_success, name="ssl-success"),
     path("payments/sslcommerz/fail/", payments.ssl_fail, name="ssl-fail"),
@@ -48,4 +49,6 @@ urlpatterns = [
     path("admin/users/", admin_api.AdminPanelUserListView.as_view(), name="admin-users"),
     path("admin/users/<int:user_id>/", admin_api.AdminPanelUserDetailView.as_view(), name="admin-user-detail"),
     path("admin/activity/", admin_api.AdminPanelActivityListView.as_view(), name="admin-activity"),
+    path("admin/feedback/", admin_api.AdminFeedbackListView.as_view(), name="admin-feedback"),
+    path("admin/feedback/<int:pk>/", admin_api.AdminFeedbackDetailView.as_view(), name="admin-feedback-detail"),
 ]

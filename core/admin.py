@@ -3,7 +3,19 @@ from django.utils.html import format_html
 
 from django.db.models import Count
 
-from .models import AddOn, Address, Category, Customer, MenuItem, Order, OrderActivity, OrderItem, Outlet, TodaysOffer
+from .models import (
+    AddOn,
+    Address,
+    Category,
+    Customer,
+    CustomerFeedback,
+    MenuItem,
+    Order,
+    OrderActivity,
+    OrderItem,
+    Outlet,
+    TodaysOffer,
+)
 
 
 @admin.register(Category)
@@ -200,7 +212,7 @@ class OrderAdmin(admin.ModelAdmin):
         return obj.customer_id is not None
 
     def _set(self, request, queryset, status):
-        from .models import log_order_activity
+        from .models import apply_completion_payment, log_order_activity
 
         count = 0
         actor = request.user.get_username()
@@ -210,12 +222,19 @@ class OrderAdmin(admin.ModelAdmin):
             if old == status:
                 continue
             order.status = status
-            order.save(update_fields=["status", "updated_at"])
+            update_fields = ["status", "updated_at"]
+            message = f"Status changed to {label}"
+            if status == Order.Status.COMPLETED:
+                pay_fields, pay_note = apply_completion_payment(order)
+                update_fields.extend(pay_fields)
+                if pay_note:
+                    message = pay_note
+            order.save(update_fields=update_fields)
             log_order_activity(
                 order,
                 from_status=old,
                 to_status=status,
-                message=f"Status changed to {label}",
+                message=message,
                 actor=actor,
             )
             count += 1
@@ -240,3 +259,11 @@ class OrderAdmin(admin.ModelAdmin):
     @admin.action(description="Mark as cancelled")
     def mark_cancelled(self, request, queryset):
         self._set(request, queryset, Order.Status.CANCELLED)
+
+
+@admin.register(CustomerFeedback)
+class CustomerFeedbackAdmin(admin.ModelAdmin):
+    list_display = ("name", "rating", "is_read", "phone", "created_at")
+    list_filter = ("is_read", "rating", "created_at")
+    search_fields = ("name", "phone", "email", "message")
+    readonly_fields = ("created_at",)

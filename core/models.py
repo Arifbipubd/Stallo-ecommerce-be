@@ -7,7 +7,7 @@ from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.utils.text import slugify
 
-from .images import addon_image_path, menu_image_path, optimize, validate_image_size
+from .images import addon_image_path, feedback_image_path, menu_image_path, optimize, validate_image_size
 
 # No 0/O/1/I so order numbers are easy to read out over the phone.
 _ORDER_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -366,7 +366,7 @@ class Order(models.Model):
         max_length=10,
         choices=PaymentStatus.choices,
         default=PaymentStatus.UNPAID,
-        help_text="Online: unpaid until SSLCommerz confirms. COD stays unpaid (cash later).",
+        help_text="Online: unpaid until SSLCommerz confirms. COD becomes paid when the order is completed.",
     )
     ssl_sessionkey = models.CharField(max_length=100, blank=True, default="")
     ssl_val_id = models.CharField(max_length=100, blank=True, default="")
@@ -467,6 +467,29 @@ def log_order_activity(
     )
 
 
+def apply_completion_payment(order: Order) -> tuple[list[str], str | None]:
+    """
+    When an order is completed: mark COD as paid. Unpaid/failed SSL is treated as
+    cash collected → COD + paid. Returns (extra update_fields, optional activity note).
+    """
+    update_fields: list[str] = []
+    note: str | None = None
+    ssl_not_paid = (
+        order.payment_method == Order.Payment.SSL
+        and order.payment_status
+        in (Order.PaymentStatus.UNPAID, Order.PaymentStatus.FAILED)
+    )
+    if ssl_not_paid:
+        order.payment_method = Order.Payment.COD
+        order.payment_status = Order.PaymentStatus.PAID
+        update_fields.extend(["payment_method", "payment_status"])
+        note = "Completed as COD · Paid (online payment was not completed)"
+    elif order.payment_method == Order.Payment.COD and order.payment_status != Order.PaymentStatus.PAID:
+        order.payment_status = Order.PaymentStatus.PAID
+        update_fields.append("payment_status")
+    return update_fields, note
+
+
 class PanelActivity(models.Model):
     """Audit trail of panel actions (auth, users, orders, menu, outlets, …)."""
 
@@ -526,3 +549,55 @@ def log_panel_activity(
         message=(message or "").strip()[:240],
         ip_address=(ip_address or "").strip()[:64],
     )
+
+
+class CustomerFeedback(models.Model):
+    """Website /feedback submissions (optional photo stored on S3 under menu/)."""
+
+    name = models.CharField(max_length=120)
+    phone = models.CharField(max_length=20, blank=True, default="")
+    email = models.EmailField(blank=True, default="")
+    message = models.TextField(max_length=2000)
+    rating = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        help_text="Optional 1–5 stars.",
+    )
+    image = models.ImageField(
+        upload_to=feedback_image_path,
+        blank=True,
+        validators=[validate_image_size],
+        help_text="Optional photo up to 8 MB; resized before storage.",
+    )
+    is_read = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "customer feedback"
+        verbose_name_plural = "customer feedback"
+
+    def clean(self):
+        if self.rating is not None and (self.rating < 1 or self.rating > 5):
+            raise ValidationError({"rating": "Rating must be between 1 and 5."})
+
+    def save(self, *args, **kwargs):
+        old_image = ""
+        if self.pk:
+            old_image = (
+                CustomerFeedback.objects.filter(pk=self.pk).values_list("image", flat=True).first() or ""
+            )
+        if self.image and not self.image._committed:
+            self.image = optimize(self.image)
+        super().save(*args, **kwargs)
+        if old_image and old_image != (self.image.name or ""):
+            self.image.storage.delete(old_image)
+
+    def __str__(self):
+        return f"{self.name}: {self.message[:40]}"
+
+
+@receiver(post_delete, sender=CustomerFeedback)
+def _delete_feedback_picture(sender, instance, **kwargs):
+    if instance.image:
+        instance.image.storage.delete(instance.image.name)

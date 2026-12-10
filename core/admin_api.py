@@ -32,12 +32,14 @@ from rest_framework.views import APIView
 from .models import (
     AddOn,
     Category,
+    CustomerFeedback,
     MenuItem,
     Order,
     OrderItem,
     Outlet,
     PanelActivity,
     TodaysOffer,
+    apply_completion_payment,
     clean_weekdays,
     log_order_activity,
     log_panel_activity,
@@ -686,19 +688,10 @@ class AdminOrderDetailView(APIView):
 
             # Completing an order: mark cash as paid. Failed/unpaid online → treat as COD paid.
             if new_status == Order.Status.COMPLETED:
-                ssl_not_paid = (
-                    order.payment_method == Order.Payment.SSL
-                    and order.payment_status
-                    in (Order.PaymentStatus.UNPAID, Order.PaymentStatus.FAILED)
-                )
-                if ssl_not_paid:
-                    order.payment_method = Order.Payment.COD
-                    order.payment_status = Order.PaymentStatus.PAID
-                    update_fields.extend(["payment_method", "payment_status"])
-                    activity_message = "Completed as COD · Paid (online payment was not completed)"
-                elif order.payment_method == Order.Payment.COD:
-                    order.payment_status = Order.PaymentStatus.PAID
-                    update_fields.append("payment_status")
+                pay_fields, pay_note = apply_completion_payment(order)
+                update_fields.extend(pay_fields)
+                if pay_note:
+                    activity_message = pay_note
 
             order.save(update_fields=update_fields)
             label = dict(Order.Status.choices).get(new_status, new_status)
@@ -1664,3 +1657,82 @@ class AdminPanelActivityListView(APIView):
             for row in page
         ]
         return paginator.get_paginated_response(rows)
+
+
+# --- customer feedback -------------------------------------------------------
+
+def _feedback_image_url(feedback, request):
+    if not feedback.image:
+        return None
+    url = feedback.image.url
+    return request.build_absolute_uri(url) if request and url.startswith("/") else url
+
+
+def _feedback_row(feedback, request) -> dict:
+    return {
+        "id": feedback.pk,
+        "name": feedback.name,
+        "phone": feedback.phone or "",
+        "email": feedback.email or "",
+        "message": feedback.message,
+        "rating": feedback.rating,
+        "image": _feedback_image_url(feedback, request),
+        "is_read": feedback.is_read,
+        "created_at": feedback.created_at,
+    }
+
+
+@extend_schema(tags=["Admin"])
+class AdminFeedbackListView(APIView):
+    """Admin/superuser inbox of website feedback submissions."""
+
+    permission_classes = [IsAdminRole]
+    pagination_class = AdminPagination
+
+    def get(self, request):
+        qs = CustomerFeedback.objects.all()
+        unread = request.query_params.get("unread")
+        if unread == "1":
+            qs = qs.filter(is_read=False)
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(name__icontains=q)
+                | Q(phone__icontains=q)
+                | Q(email__icontains=q)
+                | Q(message__icontains=q)
+            )
+        paginator = AdminPagination()
+        page = paginator.paginate_queryset(qs, request, view=self)
+        rows = [_feedback_row(row, request) for row in page]
+        return paginator.get_paginated_response(rows)
+
+
+@extend_schema(tags=["Admin"])
+class AdminFeedbackDetailView(APIView):
+    permission_classes = [IsAdminRole]
+
+    def get_object(self, pk: int):
+        return CustomerFeedback.objects.filter(pk=pk).first()
+
+    def get(self, request, pk: int):
+        feedback = self.get_object(pk)
+        if not feedback:
+            return Response({"detail": "Feedback not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(_feedback_row(feedback, request))
+
+    def patch(self, request, pk: int):
+        feedback = self.get_object(pk)
+        if not feedback:
+            return Response({"detail": "Feedback not found."}, status=status.HTTP_404_NOT_FOUND)
+        if "is_read" in request.data:
+            feedback.is_read = bool(request.data.get("is_read"))
+            feedback.save(update_fields=["is_read"])
+        return Response(_feedback_row(feedback, request))
+
+    def delete(self, request, pk: int):
+        feedback = self.get_object(pk)
+        if not feedback:
+            return Response({"detail": "Feedback not found."}, status=status.HTTP_404_NOT_FOUND)
+        feedback.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)

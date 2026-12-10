@@ -53,3 +53,8 @@ def addon_image_path(instance, filename: str) -> str:
     policy (menu/*) covers add-on uploads without a separate prefix.
     """
     return f"menu/addon-{instance.slug or 'addon'}-{uuid.uuid4().hex[:8]}.webp"
+
+
+def feedback_image_path(instance, filename: str) -> str:
+    """Customer feedback photos — also under menu/ for the existing S3 policy."""
+    return f"menu/feedback-{uuid.uuid4().hex[:12]}.webp"
