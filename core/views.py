@@ -410,10 +410,9 @@ class AddressDetailView(_MyAddresses, generics.RetrieveUpdateDestroyAPIView):
 
 class FeedbackCreateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=120)
-    phone = serializers.CharField(required=False, allow_blank=True, max_length=20, default="")
+    phone = serializers.CharField(max_length=20)
     email = serializers.EmailField(required=False, allow_blank=True, default="")
     message = serializers.CharField(max_length=2000)
-    rating = serializers.IntegerField(required=False, allow_null=True, min_value=1, max_value=5)
     image = serializers.ImageField(required=False, allow_null=True)
 
     def validate_name(self, value):
@@ -421,6 +420,13 @@ class FeedbackCreateSerializer(serializers.Serializer):
         if len(name) < 2:
             raise serializers.ValidationError("Please enter your name.")
         return name
+
+    def validate_phone(self, value):
+        phone = re.sub(r"\s+", "", (value or "").strip())
+        digits = re.sub(r"\D", "", phone)
+        if len(digits) < 10:
+            raise serializers.ValidationError("Enter a valid mobile number.")
+        return phone
 
     def validate_message(self, value):
         message = (value or "").strip()
@@ -431,7 +437,7 @@ class FeedbackCreateSerializer(serializers.Serializer):
 
 @extend_schema(tags=["Feedback"], summary="Submit customer feedback")
 class FeedbackCreateView(APIView):
-    """Public form: name + message required; optional phone, email, rating, photo."""
+    """Public form: name, phone, and message required; optional email and photo."""
 
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
@@ -447,10 +453,10 @@ class FeedbackCreateView(APIView):
         data = serializer.validated_data
         feedback = CustomerFeedback(
             name=data["name"],
-            phone=(data.get("phone") or "").strip(),
+            phone=data["phone"],
             email=(data.get("email") or "").strip(),
             message=data["message"],
-            rating=data.get("rating"),
+            rating=None,
         )
         image = data.get("image")
         if image:
