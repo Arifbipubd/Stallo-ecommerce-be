@@ -133,6 +133,45 @@ def _audit(request, *, action: str, message: str, target: str = "") -> None:
     )
 
 
+_DAY_SHORT = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def _fmt_weekdays(days) -> str:
+    if not days:
+        return "every day"
+    labels = [_DAY_SHORT[d] for d in days if isinstance(d, int) and 0 <= d <= 6]
+    return ", ".join(labels) if labels else "every day"
+
+
+def _fmt_audit_value(key: str, value) -> str:
+    if key in ("is_active", "is_available", "featured"):
+        return "on" if value else "off"
+    if key == "weekdays":
+        return _fmt_weekdays(value or [])
+    if key in ("price", "offer_price"):
+        return "—" if value is None else f"৳{value}"
+    if value is None or value == "":
+        return "—"
+    text = str(value).strip()
+    if len(text) > 48:
+        return text[:45] + "…"
+    return text
+
+
+def _diff_audit(subject: str, before: dict, after: dict, labels: dict[str, str], extra: list[str] | None = None) -> str:
+    """Build a human activity line: what changed, with before → after."""
+    bits: list[str] = list(extra or [])
+    for key, label in labels.items():
+        if key not in after:
+            continue
+        old, new = before.get(key), after.get(key)
+        if old != new:
+            bits.append(f"{label} {_fmt_audit_value(key, old)} → {_fmt_audit_value(key, new)}")
+    if not bits:
+        return f"{subject}: saved (no visible field changes)"
+    return f"{subject}: " + "; ".join(bits)
+
+
 def _admin_search(qs, request, fields: list[str]):
     """Filter a queryset by `?q=` across the given icontains fields."""
     q = (request.query_params.get("q") or "").strip()
@@ -732,12 +771,16 @@ class AdminOrderDetailView(APIView):
                 actor=actor,
             )
             old_label = dict(Order.Status.choices).get(old_status, old_status)
+            detail = f"Changed order {order.public_id} from {old_label} to {label}"
+            if new_status == Order.Status.CANCELLED and cancel_reason:
+                detail += f" · reason: {cancel_reason}"
+            elif activity_message and activity_message != f"Status changed to {label}":
+                detail += f" · {activity_message}"
             _audit(
                 request,
                 action=PanelActivity.Action.ORDER_STATUS,
                 target=order.public_id,
-                message=f"{actor} · order {order.public_id}: {old_label} → {label}"
-                + (f" ({cancel_reason})" if new_status == Order.Status.CANCELLED and cancel_reason else ""),
+                message=detail,
             )
             order = self.get_object(order_id)
         return Response(AdminOrderSerializer(order, context={"request": request}).data)
@@ -785,7 +828,7 @@ class AdminCategoryListView(RequireAdminWriteMixin, generics.ListCreateAPIView):
             request,
             action=PanelActivity.Action.CATEGORY_CREATE,
             target=category.slug,
-            message=f"Added category “{category.name}”",
+            message=f"Added menu category “{category.name}” (sort {category.sort_order}, {'active' if category.is_active else 'hidden'})",
         )
         return Response(AdminCategorySerializer(category).data, status=status.HTTP_201_CREATED)
 
@@ -798,14 +841,29 @@ class AdminCategoryDetailView(RequireAdminWriteMixin, APIView):
         category = Category.objects.filter(slug=slug).first()
         if not category:
             return Response({"detail": "Category not found."}, status=status.HTTP_404_NOT_FOUND)
+        before = {
+            "name": category.name,
+            "sort_order": category.sort_order,
+            "is_active": category.is_active,
+        }
         serializer = AdminCategoryWriteSerializer(category, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        after = {
+            "name": category.name,
+            "sort_order": category.sort_order,
+            "is_active": category.is_active,
+        }
         _audit(
             request,
             action=PanelActivity.Action.CATEGORY_UPDATE,
             target=category.slug,
-            message=f"Updated category “{category.name}”",
+            message=_diff_audit(
+                f"Category “{before['name']}”",
+                before,
+                after,
+                {"name": "name", "sort_order": "sort order", "is_active": "visibility"},
+            ),
         )
         return Response(AdminCategorySerializer(category).data)
 
@@ -825,7 +883,7 @@ class AdminCategoryDetailView(RequireAdminWriteMixin, APIView):
             request,
             action=PanelActivity.Action.CATEGORY_DELETE,
             target=cat_slug,
-            message=f"Deleted category “{name}”",
+            message=f"Deleted menu category “{name}”",
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -943,11 +1001,16 @@ class AdminMenuListView(RequireAdminWriteMixin, generics.ListCreateAPIView):
         serializer = AdminMenuItemWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         item = serializer.save()
+        cat = item.category.name if item.category_id else "uncategorised"
         _audit(
             request,
             action=PanelActivity.Action.MENU_CREATE,
             target=item.slug,
-            message=f"Added menu item “{item.name}” (৳{item.price})",
+            message=(
+                f"Added menu item “{item.name}” in {cat} at ৳{item.price}"
+                f" · available {_fmt_audit_value('is_available', item.is_available)}"
+                f" · schedule {_fmt_weekdays(item.weekdays or [])}"
+            ),
         )
         return Response(
             AdminMenuItemSerializer(item, context={"request": request}).data,
@@ -973,16 +1036,52 @@ class AdminMenuDetailView(RequireAdminWriteMixin, APIView):
         item = self.get_object(slug)
         if not item:
             return Response({"detail": "Menu item not found."}, status=status.HTTP_404_NOT_FOUND)
+        before = {
+            "name": item.name,
+            "price": item.price,
+            "category": item.category.name if item.category_id else "",
+            "is_available": item.is_available,
+            "featured": item.featured,
+            "weekdays": list(item.weekdays or []),
+            "blurb": item.blurb or "",
+            "sort_order": item.sort_order,
+        }
+        photo_changed = bool(request.FILES.get("image") or ("image" in request.data and request.data.get("image") not in (None, "")))
         serializer = AdminMenuItemWriteSerializer(item, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
         # Re-read with category/offer so the list payload isn't stale after a change.
         item = self.get_object(slug) or item
+        after = {
+            "name": item.name,
+            "price": item.price,
+            "category": item.category.name if item.category_id else "",
+            "is_available": item.is_available,
+            "featured": item.featured,
+            "weekdays": list(item.weekdays or []),
+            "blurb": item.blurb or "",
+            "sort_order": item.sort_order,
+        }
         _audit(
             request,
             action=PanelActivity.Action.MENU_UPDATE,
             target=item.slug,
-            message=f"Updated menu item “{item.name}”",
+            message=_diff_audit(
+                f"Menu item “{before['name']}”",
+                before,
+                after,
+                {
+                    "name": "name",
+                    "price": "price",
+                    "category": "category",
+                    "is_available": "available",
+                    "featured": "featured",
+                    "weekdays": "schedule",
+                    "blurb": "blurb",
+                    "sort_order": "sort order",
+                },
+                extra=["photo updated"] if photo_changed else None,
+            ),
         )
         return Response(AdminMenuItemSerializer(item, context={"request": request}).data)
 
@@ -991,12 +1090,13 @@ class AdminMenuDetailView(RequireAdminWriteMixin, APIView):
         if not item:
             return Response({"detail": "Menu item not found."}, status=status.HTTP_404_NOT_FOUND)
         name, item_slug = item.name, item.slug
+        price = item.price
         item.delete()
         _audit(
             request,
             action=PanelActivity.Action.MENU_DELETE,
             target=item_slug,
-            message=f"Deleted menu item “{name}”",
+            message=f"Deleted menu item “{name}” (was ৳{price})",
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -1125,13 +1225,24 @@ class AdminOfferListView(RequireAdminWriteMixin, generics.ListCreateAPIView):
         serializer = AdminOfferCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         offer = serializer.save()
-        item_name = offer.menu_item.name if offer.menu_item_id else "item"
+        item = offer.menu_item if offer.menu_item_id else None
+        item_name = item.name if item else "item"
+        regular = item.price if item else None
+        price_bit = (
+            f"offer ৳{offer.offer_price}"
+            + (f" (regular ৳{regular})" if regular is not None else "")
+            if offer.offer_price is not None
+            else "no special price"
+        )
         _audit(
             request,
             action=PanelActivity.Action.OFFER_CREATE,
-            target=getattr(offer.menu_item, "slug", "") or str(offer.pk),
-            message=f"Added offer on “{item_name}”"
-            + (f" (৳{offer.offer_price})" if offer.offer_price is not None else ""),
+            target=getattr(item, "slug", "") or str(offer.pk),
+            message=(
+                f"Added today's offer for “{item_name}”: {price_bit}"
+                f" · {'active' if offer.is_active else 'hidden'}"
+                f" · schedule {_fmt_weekdays(offer.weekdays or [])}"
+            ),
         )
         return Response(AdminOfferSerializer(offer).data, status=status.HTTP_201_CREATED)
 
@@ -1144,16 +1255,37 @@ class AdminOfferDetailView(RequireAdminWriteMixin, APIView):
         offer = TodaysOffer.objects.select_related("menu_item").filter(pk=pk).first()
         if not offer:
             return Response({"detail": "Offer not found."}, status=status.HTTP_404_NOT_FOUND)
+        item_name = offer.menu_item.name if offer.menu_item_id else "item"
+        before = {
+            "offer_price": offer.offer_price,
+            "is_active": offer.is_active,
+            "weekdays": list(offer.weekdays or []),
+            "sort_order": offer.sort_order,
+        }
         serializer = AdminOfferSerializer(offer, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
-        item_name = offer.menu_item.name if offer.menu_item_id else "item"
+        after = {
+            "offer_price": offer.offer_price,
+            "is_active": offer.is_active,
+            "weekdays": list(offer.weekdays or []),
+            "sort_order": offer.sort_order,
+        }
         _audit(
             request,
             action=PanelActivity.Action.OFFER_UPDATE,
             target=getattr(offer.menu_item, "slug", "") or str(offer.pk),
-            message=f"Updated offer on “{item_name}”"
-            + (f" (৳{offer.offer_price})" if offer.offer_price is not None else ""),
+            message=_diff_audit(
+                f"Today's offer · “{item_name}”",
+                before,
+                after,
+                {
+                    "offer_price": "offer price",
+                    "is_active": "visibility",
+                    "weekdays": "schedule",
+                    "sort_order": "sort order",
+                },
+            ),
         )
         return Response(AdminOfferSerializer(offer).data)
 
@@ -1163,12 +1295,14 @@ class AdminOfferDetailView(RequireAdminWriteMixin, APIView):
             return Response({"detail": "Offer not found."}, status=status.HTTP_404_NOT_FOUND)
         item_name = offer.menu_item.name if offer.menu_item_id else "item"
         target = getattr(offer.menu_item, "slug", "") or str(offer.pk)
+        price = offer.offer_price
         offer.delete()
         _audit(
             request,
             action=PanelActivity.Action.OFFER_DELETE,
             target=target,
-            message=f"Deleted offer on “{item_name}”",
+            message=f"Removed today's offer for “{item_name}”"
+            + (f" (was ৳{price})" if price is not None else ""),
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -1222,7 +1356,10 @@ class AdminAddOnListView(RequireAdminWriteMixin, generics.ListCreateAPIView):
             request,
             action=PanelActivity.Action.ADDON_CREATE,
             target=addon.slug or str(addon.pk),
-            message=f"Added add-on “{addon.name}” (৳{addon.price})",
+            message=(
+                f"Added add-on “{addon.name}” at ৳{addon.price}"
+                f" · {'active' if addon.is_active else 'hidden'}"
+            ),
         )
         return Response(
             AdminAddOnSerializer(addon, context={"request": request}).data,
@@ -1239,14 +1376,41 @@ class AdminAddOnDetailView(RequireAdminWriteMixin, APIView):
         addon = AddOn.objects.filter(pk=pk).first()
         if not addon:
             return Response({"detail": "Add-on not found."}, status=status.HTTP_404_NOT_FOUND)
+        before = {
+            "name": addon.name,
+            "price": addon.price,
+            "is_active": addon.is_active,
+            "blurb": addon.blurb or "",
+            "sort_order": addon.sort_order,
+        }
+        photo_changed = bool(request.FILES.get("image") or ("image" in request.data and request.data.get("image") not in (None, "")))
         serializer = AdminAddOnWriteSerializer(addon, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        after = {
+            "name": addon.name,
+            "price": addon.price,
+            "is_active": addon.is_active,
+            "blurb": addon.blurb or "",
+            "sort_order": addon.sort_order,
+        }
         _audit(
             request,
             action=PanelActivity.Action.ADDON_UPDATE,
             target=addon.slug or str(addon.pk),
-            message=f"Updated add-on “{addon.name}”",
+            message=_diff_audit(
+                f"Add-on “{before['name']}”",
+                before,
+                after,
+                {
+                    "name": "name",
+                    "price": "price",
+                    "is_active": "visibility",
+                    "blurb": "blurb",
+                    "sort_order": "sort order",
+                },
+                extra=["photo updated"] if photo_changed else None,
+            ),
         )
         return Response(AdminAddOnSerializer(addon, context={"request": request}).data)
 
@@ -1255,12 +1419,13 @@ class AdminAddOnDetailView(RequireAdminWriteMixin, APIView):
         if not addon:
             return Response({"detail": "Add-on not found."}, status=status.HTTP_404_NOT_FOUND)
         name, target = addon.name, addon.slug or str(addon.pk)
+        price = addon.price
         addon.delete()
         _audit(
             request,
             action=PanelActivity.Action.ADDON_DELETE,
             target=target,
-            message=f"Deleted add-on “{name}”",
+            message=f"Deleted add-on “{name}” (was ৳{price})",
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -1339,11 +1504,17 @@ class AdminOutletListView(generics.ListCreateAPIView):
         serializer = AdminOutletWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         outlet = serializer.save()
+        pin = "map pin set" if outlet.latitude is not None and outlet.longitude is not None else "no map pin"
+        areas = len([ln for ln in (outlet.delivery_areas or "").splitlines() if ln.strip()])
         _audit(
             request,
             action=PanelActivity.Action.OUTLET_CREATE,
             target=outlet.slug,
-            message=f"Added outlet “{outlet.name}”",
+            message=(
+                f"Added outlet “{outlet.name}” · {pin}"
+                f" · {areas} delivery area{'s' if areas != 1 else ''}"
+                f" · {'active' if outlet.is_active else 'hidden'}"
+            ),
         )
         return Response(AdminOutletSerializer(outlet).data, status=status.HTTP_201_CREATED)
 
@@ -1356,14 +1527,50 @@ class AdminOutletDetailView(APIView):
         outlet = Outlet.objects.filter(slug=slug).first()
         if not outlet:
             return Response({"detail": "Outlet not found."}, status=status.HTTP_404_NOT_FOUND)
+        before_areas = len([ln for ln in (outlet.delivery_areas or "").splitlines() if ln.strip()])
+        before = {
+            "name": outlet.name,
+            "phone": outlet.phone or "",
+            "address": outlet.address or "",
+            "is_active": outlet.is_active,
+            "latitude": str(outlet.latitude) if outlet.latitude is not None else "",
+            "longitude": str(outlet.longitude) if outlet.longitude is not None else "",
+            "areas_count": before_areas,
+            "sort_order": outlet.sort_order,
+        }
         serializer = AdminOutletWriteSerializer(outlet, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        after_areas = len([ln for ln in (outlet.delivery_areas or "").splitlines() if ln.strip()])
+        after = {
+            "name": outlet.name,
+            "phone": outlet.phone or "",
+            "address": outlet.address or "",
+            "is_active": outlet.is_active,
+            "latitude": str(outlet.latitude) if outlet.latitude is not None else "",
+            "longitude": str(outlet.longitude) if outlet.longitude is not None else "",
+            "areas_count": after_areas,
+            "sort_order": outlet.sort_order,
+        }
         _audit(
             request,
             action=PanelActivity.Action.OUTLET_UPDATE,
             target=outlet.slug,
-            message=f"Updated outlet “{outlet.name}”",
+            message=_diff_audit(
+                f"Outlet “{before['name']}”",
+                before,
+                after,
+                {
+                    "name": "name",
+                    "phone": "phone",
+                    "address": "address",
+                    "is_active": "visibility",
+                    "latitude": "latitude",
+                    "longitude": "longitude",
+                    "areas_count": "delivery areas",
+                    "sort_order": "sort order",
+                },
+            ),
         )
         return Response(AdminOutletSerializer(outlet).data)
 

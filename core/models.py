@@ -522,7 +522,7 @@ class PanelActivity(models.Model):
     actor_username = models.CharField(max_length=150, blank=True, default="")
     # Username, order id, menu name, outlet name, etc.
     target_username = models.CharField(max_length=150, blank=True, default="")
-    message = models.CharField(max_length=240)
+    message = models.CharField(max_length=400)
     ip_address = models.CharField(max_length=64, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -546,7 +546,7 @@ def log_panel_activity(
         action=action,
         actor_username=(actor_username or "").strip()[:150],
         target_username=(target_username or "").strip()[:150],
-        message=(message or "").strip()[:240],
+        message=(message or "").strip()[:400],
         ip_address=(ip_address or "").strip()[:64],
     )
 
