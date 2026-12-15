@@ -195,14 +195,19 @@ class SslcommerzCallbackTests(ApiTestBase):
         )
         return order
 
-    @override_settings(SITE_PUBLIC_URL="http://localhost:3000")
-    def test_cancel_marks_order_unfinished_not_pending(self):
+    @override_settings(SITE_PUBLIC_URL="http://localhost:3000", ORDERS_NOTIFY_EMAIL="kitchen@example.com")
+    @patch("core.emails._send")
+    def test_cancel_marks_order_unfinished_not_pending(self, mock_send):
         order = self._unpaid_ssl_order()
         res = self.client.get(reverse("ssl-cancel"), {"tran_id": order.public_id})
         self.assertEqual(res.status_code, 302)
         order.refresh_from_db()
         self.assertEqual(order.payment_status, Order.PaymentStatus.FAILED)
         self.assertEqual(order.status, Order.Status.UNFINISHED)
+        self.assertTrue(mock_send.called)
+        subject = mock_send.call_args.args[0]
+        self.assertIn("Unfinished", subject)
+        self.assertIn(order.public_id, subject)
 
     @override_settings(SITE_PUBLIC_URL="http://localhost:3000")
     def test_fail_marks_order_unfinished_not_pending(self):
@@ -213,7 +218,9 @@ class SslcommerzCallbackTests(ApiTestBase):
         self.assertEqual(order.payment_status, Order.PaymentStatus.FAILED)
         self.assertEqual(order.status, Order.Status.UNFINISHED)
 
-    def test_stale_unpaid_ssl_expires_to_unfinished(self):
+    @override_settings(ORDERS_NOTIFY_EMAIL="kitchen@example.com")
+    @patch("core.emails._send")
+    def test_stale_unpaid_ssl_expires_to_unfinished(self, mock_send):
         from datetime import timedelta
 
         from django.utils import timezone
@@ -227,6 +234,8 @@ class SslcommerzCallbackTests(ApiTestBase):
         order.refresh_from_db()
         self.assertEqual(order.status, Order.Status.UNFINISHED)
         self.assertEqual(order.payment_status, Order.PaymentStatus.FAILED)
+        self.assertTrue(mock_send.called)
+        self.assertIn("Unfinished", mock_send.call_args.args[0])
 
     def test_fresh_unpaid_ssl_stays_pending_during_payment(self):
         from . import sslcommerz

@@ -182,28 +182,38 @@ def mark_order_paid(order, *, val_id: str = "", amount: str = "") -> bool:
     return True
 
 
-def mark_order_failed(order) -> None:
+def mark_order_failed(order) -> bool:
     """
     Customer left SSLCommerz without paying (cancel / fail / expired).
     Mark payment failed and status Unfinished so it is not a live kitchen ticket.
-    No confirmation email is sent for these shells.
+    Notifies ORDERS_NOTIFY_EMAIL once (not the customer confirmation mail).
+    Returns True when this call newly marked the order unfinished.
     """
     from .models import Order
 
     if order.payment_method != Order.Payment.SSL:
-        return
+        return False
     if order.payment_status == Order.PaymentStatus.PAID:
-        return
+        return False
+    if order.status == Order.Status.UNFINISHED and order.payment_status == Order.PaymentStatus.FAILED:
+        return False
     order.payment_status = Order.PaymentStatus.FAILED
     order.status = Order.Status.UNFINISHED
     order.save(update_fields=["payment_status", "status", "updated_at"])
+    try:
+        from .emails import send_unfinished_order_email
+
+        send_unfinished_order_email(order)
+    except Exception:
+        logger.exception("Failed unfinished-order email for %s", order.public_id)
+    return True
 
 
 def expire_stale_ssl_orders(minutes: int | None = None) -> int:
     """
     Close SSL shells that stayed Pending + Unpaid because the customer closed the
     gateway tab (no cancel/fail/IPN). Safe to call often from admin list/alerts.
-    Late IPN can still revive via mark_order_paid.
+    Late IPN can still revive via mark_order_paid. Emails kitchen once per order.
     """
     from datetime import timedelta
 
@@ -216,17 +226,32 @@ def expire_stale_ssl_orders(minutes: int | None = None) -> int:
     if window < 1:
         return 0
     cutoff = timezone.now() - timedelta(minutes=window)
-    stale = Order.objects.filter(
-        payment_method=Order.Payment.SSL,
-        payment_status=Order.PaymentStatus.UNPAID,
-        status=Order.Status.PENDING,
-        created_at__lt=cutoff,
+    stale = list(
+        Order.objects.filter(
+            payment_method=Order.Payment.SSL,
+            payment_status=Order.PaymentStatus.UNPAID,
+            status=Order.Status.PENDING,
+            created_at__lt=cutoff,
+        ).prefetch_related("items").select_related("outlet")
     )
-    return stale.update(
+    if not stale:
+        return 0
+    now = timezone.now()
+    Order.objects.filter(pk__in=[o.pk for o in stale]).update(
         payment_status=Order.PaymentStatus.FAILED,
         status=Order.Status.UNFINISHED,
-        updated_at=timezone.now(),
+        updated_at=now,
     )
+    from .emails import send_unfinished_order_email
+
+    for order in stale:
+        order.payment_status = Order.PaymentStatus.FAILED
+        order.status = Order.Status.UNFINISHED
+        try:
+            send_unfinished_order_email(order)
+        except Exception:
+            logger.exception("Failed unfinished-order email for %s", order.public_id)
+    return len(stale)
 
 
 def frontend_redirect(path: str, **params) -> str:

@@ -248,3 +248,68 @@ def send_order_emails(order: Order) -> None:
             _send(f"Stallo New Order · {order.public_id}", text, html, [company])
         except Exception:
             logger.exception("Failed to send company email for %s to %s", order.public_id, company)
+
+
+def _unfinished_bodies(order: Order) -> tuple[str, str]:
+    fulfill = _fulfillment(order)
+    email = (order.email or "").strip() or "Not provided"
+    note = (
+        "This customer started checkout / online payment but did not finish — "
+        "payment failed, was cancelled, or they left the page. "
+        "Please contact them to see if they still want the order."
+    )
+    text = (
+        f"Stallo Unfinished order {order.public_id}\n\n"
+        f"{note}\n\n"
+        f"Customer: {order.customer_name}\n"
+        f"Phone: {order.phone}\n"
+        f"Email: {email}\n"
+        f"Mode: {order.get_mode_display()}\n"
+        f"{fulfill}\n"
+        f"Notes: {order.notes or '—'}\n\n"
+        f"Items:\n{_lines_text(order)}\n\n"
+        f"Items subtotal: {_money(order.subtotal)}\n"
+        f"Delivery fee: {_money(order.delivery_fee)}\n"
+        f"Total: {_money(order.total)} (online payment not completed)\n"
+    )
+    body = f"""
+      <p style="margin:0 0 16px;padding:14px 16px;background:#fff1e8;border:1px solid {_LINE};border-radius:12px;color:{_INK};font-size:14px;line-height:1.45">
+        <strong style="color:{_FLAME}">Action needed.</strong> {_esc(note)}
+      </p>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:{_CREAM};border-radius:12px;margin:0 0 20px">
+        <tr>
+          <td style="padding:14px 16px">
+            <p style="margin:0 0 4px;font-size:12px;color:{_MUTED};text-transform:uppercase;letter-spacing:0.08em">Order</p>
+            <p style="margin:0;font-size:18px;font-weight:700;color:{_INK}">{_esc(order.public_id)}</p>
+            <p style="margin:12px 0 0;font-size:16px;font-weight:700;color:{_INK}">{_esc(order.customer_name)}</p>
+            <p style="margin:4px 0 0;color:{_MUTED}">Call: <strong style="color:{_INK}">{_esc(order.phone)}</strong></p>
+            <p style="margin:4px 0 0;color:{_MUTED}">Email: {_esc(email)}</p>
+            <p style="margin:10px 0 0;color:{_MUTED}">{_esc(order.get_mode_display())} · {_esc(fulfill)}</p>
+            <p style="margin:4px 0 0;color:{_MUTED}">Notes: {_esc(order.notes or "—")}</p>
+          </td>
+        </tr>
+      </table>
+      <p style="margin:0 0 8px;font-size:12px;color:{_MUTED};text-transform:uppercase;letter-spacing:0.08em">Items they tried to order</p>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0">{_lines_html(order)}</table>
+      {_totals_html(order)}
+      <p style="margin:16px 0 0;font-size:13px;color:{_MUTED}">Payment: online — not completed</p>
+    """
+    html = _shell("Unfinished order — please contact customer", body, "Stallo notify · unfinished checkout")
+    return text, html
+
+
+def send_unfinished_order_email(order: Order) -> None:
+    """Notify the kitchen/company that a customer abandoned online checkout. Customer is not emailed."""
+    company = (getattr(settings, "ORDERS_NOTIFY_EMAIL", "") or "").strip()
+    if not company:
+        return
+    try:
+        order = Order.objects.prefetch_related("items").select_related("outlet").get(pk=order.pk)
+    except Exception:
+        logger.exception("Failed to load unfinished order for email %s", getattr(order, "public_id", order.pk))
+        return
+    try:
+        text, html = _unfinished_bodies(order)
+        _send(f"Stallo Unfinished order · {order.public_id} — contact customer", text, html, [company])
+    except Exception:
+        logger.exception("Failed to send unfinished-order email for %s to %s", order.public_id, company)
