@@ -116,22 +116,31 @@ def ssl_cancel(request):
 
 
 @csrf_exempt
-@require_http_methods(["POST"])
+@require_http_methods(["POST", "GET"])
 def ssl_abandon(request):
     """
     Storefront calls this when the customer hits the browser Back button from SSLCommerz
     (no cancel callback). Same outcome as ssl_cancel: Unfinished + kitchen email.
+    Accepts JSON, form POST, or GET ?order= (sendBeacon / keepalive friendly).
     """
     import json
 
     from django.http import JsonResponse
 
     order_id = ""
-    try:
-        body = json.loads(request.body.decode("utf-8") or "{}")
-        order_id = str(body.get("order") or body.get("tran_id") or "").strip()
-    except Exception:
-        order_id = (request.POST.get("order") or request.POST.get("tran_id") or "").strip()
+    if request.method == "POST":
+        raw = (request.body or b"").decode("utf-8", errors="ignore").strip()
+        if raw:
+            try:
+                body = json.loads(raw)
+                if isinstance(body, dict):
+                    order_id = str(body.get("order") or body.get("tran_id") or "").strip()
+            except Exception:
+                order_id = ""
+        if not order_id:
+            order_id = (request.POST.get("order") or request.POST.get("tran_id") or "").strip()
+    if not order_id:
+        order_id = (request.GET.get("order") or request.GET.get("tran_id") or "").strip()
     if not order_id:
         return JsonResponse({"detail": "Missing order id.", "abandoned": False}, status=400)
 
@@ -140,6 +149,7 @@ def ssl_abandon(request):
         return JsonResponse({"detail": "Order not found.", "abandoned": False}, status=404)
 
     newly = sslcommerz.mark_order_failed(order)
+    order.refresh_from_db()
     return JsonResponse(
         {
             "order": order.public_id,
