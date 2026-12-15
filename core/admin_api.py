@@ -1115,9 +1115,37 @@ def _validate_weekdays(value):
 
 
 def _fmt_time(value) -> str:
-    if value is None:
+    if value is None or value == "":
         return ""
-    return value.strftime("%H:%M") if hasattr(value, "strftime") else str(value)[:5]
+    if hasattr(value, "strftime"):
+        return value.strftime("%H:%M")
+    text = str(value).strip()
+    return text[:5] if text else ""
+
+
+def _parse_hhmm(value):
+    """Accept null/blank or HH:MM / HH:MM:SS → time | None."""
+    from datetime import datetime, time as time_cls
+
+    if value is None or value == "":
+        return None
+    if isinstance(value, time_cls):
+        return value.replace(microsecond=0)
+    text = str(value).strip()
+    if not text:
+        return None
+    text = text.split(".")[0]  # drop fractional seconds if any
+    for fmt in ("%H:%M:%S", "%H:%M"):
+        try:
+            return datetime.strptime(text, fmt).time()
+        except ValueError:
+            continue
+    if len(text) >= 5:
+        try:
+            return datetime.strptime(text[:5], "%H:%M").time()
+        except ValueError:
+            pass
+    raise serializers.ValidationError("Use HH:MM (e.g. 11:00).")
 
 
 def _fmt_offer_window(offer) -> str:
@@ -1143,8 +1171,9 @@ class AdminOfferSerializer(serializers.ModelSerializer):
         required=False,
         allow_empty=True,
     )
-    start_time = serializers.TimeField(required=False, allow_null=True, format="%H:%M")
-    end_time = serializers.TimeField(required=False, allow_null=True, format="%H:%M")
+    # CharField so browsers / JSON always round-trip as "HH:MM" (TimeField was dropping on some clients).
+    start_time = serializers.CharField(required=False, allow_null=True, allow_blank=True)
+    end_time = serializers.CharField(required=False, allow_null=True, allow_blank=True)
     live_today = serializers.SerializerMethodField()
 
     class Meta:
@@ -1179,9 +1208,25 @@ class AdminOfferSerializer(serializers.ModelSerializer):
     def validate_weekdays(self, value):
         return _validate_weekdays(value)
 
+    def validate_start_time(self, value):
+        return _parse_hhmm(value)
+
+    def validate_end_time(self, value):
+        return _parse_hhmm(value)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data["start_time"] = _fmt_time(instance.start_time) or None
+        data["end_time"] = _fmt_time(instance.end_time) or None
+        return data
+
     def update(self, instance, validated_data):
         if "weekdays" in validated_data:
             validated_data["weekdays"] = _validate_weekdays(validated_data["weekdays"])
+        if "start_time" in validated_data:
+            instance.start_time = validated_data.pop("start_time")
+        if "end_time" in validated_data:
+            instance.end_time = validated_data.pop("end_time")
         return super().update(instance, validated_data)
 
 
@@ -1196,8 +1241,8 @@ class AdminOfferCreateSerializer(serializers.Serializer):
         allow_empty=True,
         default=list,
     )
-    start_time = serializers.TimeField(required=False, allow_null=True, format="%H:%M")
-    end_time = serializers.TimeField(required=False, allow_null=True, format="%H:%M")
+    start_time = serializers.CharField(required=False, allow_null=True, allow_blank=True, default=None)
+    end_time = serializers.CharField(required=False, allow_null=True, allow_blank=True, default=None)
 
     def validate_menu_item_id(self, value):
         item = MenuItem.objects.filter(slug=value).first()
@@ -1209,6 +1254,12 @@ class AdminOfferCreateSerializer(serializers.Serializer):
 
     def validate_weekdays(self, value):
         return _validate_weekdays(value)
+
+    def validate_start_time(self, value):
+        return _parse_hhmm(value)
+
+    def validate_end_time(self, value):
+        return _parse_hhmm(value)
 
     def validate(self, attrs):
         item = MenuItem.objects.get(slug=attrs["menu_item_id"])
