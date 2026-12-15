@@ -199,6 +199,36 @@ def mark_order_failed(order) -> None:
     order.save(update_fields=["payment_status", "status", "updated_at"])
 
 
+def expire_stale_ssl_orders(minutes: int | None = None) -> int:
+    """
+    Close SSL shells that stayed Pending + Unpaid because the customer closed the
+    gateway tab (no cancel/fail/IPN). Safe to call often from admin list/alerts.
+    Late IPN can still revive via mark_order_paid.
+    """
+    from datetime import timedelta
+
+    from django.conf import settings
+    from django.utils import timezone
+
+    from .models import Order
+
+    window = minutes if minutes is not None else int(getattr(settings, "SSL_PAYMENT_TIMEOUT_MINUTES", 30))
+    if window < 1:
+        return 0
+    cutoff = timezone.now() - timedelta(minutes=window)
+    stale = Order.objects.filter(
+        payment_method=Order.Payment.SSL,
+        payment_status=Order.PaymentStatus.UNPAID,
+        status=Order.Status.PENDING,
+        created_at__lt=cutoff,
+    )
+    return stale.update(
+        payment_status=Order.PaymentStatus.FAILED,
+        status=Order.Status.UNFINISHED,
+        updated_at=timezone.now(),
+    )
+
+
 def frontend_redirect(path: str, **params) -> str:
     """Build an absolute storefront URL, e.g. /checkout/success?order=ST-XXXXXX."""
     base = _site_public_url() or "http://localhost:3000"

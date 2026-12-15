@@ -301,6 +301,8 @@ SSLCOMMERZ_STORE_ID = os.getenv('SSLCOMMERZ_STORE_ID', '')
 SSLCOMMERZ_STORE_PASSWD = os.getenv('SSLCOMMERZ_STORE_PASSWD', '')
 # Sandbox hosts when true; live securepay hosts when false. Defaults to sandbox while DEBUG is on.
 SSLCOMMERZ_IS_SANDBOX = env_bool('SSLCOMMERZ_IS_SANDBOX', DEBUG)
+# Unpaid SSL shells still "pending" after this many minutes (no cancel/fail callback) → unfinished.
+SSL_PAYMENT_TIMEOUT_MINUTES = int(os.getenv('SSL_PAYMENT_TIMEOUT_MINUTES', '30'))
 
 # Takeaway pickup scheduling (see core/hours.py for the opening hours).
 PICKUP_LEAD_MINUTES = int(os.getenv('PICKUP_LEAD_MINUTES', '30'))  # earliest pickup, from now

@@ -213,6 +213,31 @@ class SslcommerzCallbackTests(ApiTestBase):
         self.assertEqual(order.payment_status, Order.PaymentStatus.FAILED)
         self.assertEqual(order.status, Order.Status.UNFINISHED)
 
+    def test_stale_unpaid_ssl_expires_to_unfinished(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from . import sslcommerz
+
+        order = self._unpaid_ssl_order()
+        Order.objects.filter(pk=order.pk).update(created_at=timezone.now() - timedelta(minutes=45))
+        n = sslcommerz.expire_stale_ssl_orders(minutes=30)
+        self.assertEqual(n, 1)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.UNFINISHED)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.FAILED)
+
+    def test_fresh_unpaid_ssl_stays_pending_during_payment(self):
+        from . import sslcommerz
+
+        order = self._unpaid_ssl_order()
+        n = sslcommerz.expire_stale_ssl_orders(minutes=30)
+        self.assertEqual(n, 0)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PENDING)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
+
 
 class ProxyClientIpTests(ApiTestBase):
     """Behind the reverse proxy each visitor must be rate limited on their own address."""

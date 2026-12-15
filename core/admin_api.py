@@ -618,6 +618,9 @@ class AdminOrderListView(generics.ListAPIView):
     pagination_class = AdminPagination
 
     def get_queryset(self):
+        from . import sslcommerz
+
+        sslcommerz.expire_stale_ssl_orders()
         qs = Order.objects.prefetch_related("items__menu_item", "activities").select_related("outlet")
         status_filter = self.request.query_params.get("status")
         if status_filter:
@@ -635,6 +638,9 @@ class AdminOrderAlertsView(APIView):
     permission_classes = [IsStaff]
 
     def get(self, request):
+        from . import sslcommerz
+
+        sslcommerz.expire_stale_ssl_orders()
         # Hide online orders still waiting on SSLCommerz so the kitchen is not called early.
         pending_qs = Order.objects.filter(status=Order.Status.PENDING).exclude(
             payment_method=Order.Payment.SSL,
@@ -710,6 +716,9 @@ class AdminOrderDetailView(APIView):
         )
 
     def get(self, request, order_id: str):
+        from . import sslcommerz
+
+        sslcommerz.expire_stale_ssl_orders()
         order = self.get_object(order_id)
         if not order:
             return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
