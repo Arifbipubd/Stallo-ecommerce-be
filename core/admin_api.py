@@ -628,16 +628,47 @@ class AdminOrderListView(generics.ListAPIView):
         return _admin_search(qs, self.request, ["public_id", "customer_name", "phone", "email"])
 
 
+def _order_alert_row(order, request) -> dict:
+    items = list(order.items.all())
+    image = None
+    for line in items:
+        menu = getattr(line, "menu_item", None)
+        if menu is not None and menu.image:
+            url = menu.image.url
+            image = request.build_absolute_uri(url) if url.startswith("/") else url
+            break
+    if len(items) == 1:
+        item_label = items[0].name
+    elif items:
+        item_label = f"{items[0].name} +{len(items) - 1}"
+    else:
+        item_label = "Items"
+    return {
+        "order_id": order.public_id,
+        "customer_name": order.customer_name,
+        "phone": order.phone or "",
+        "mode": order.mode,
+        "total": order.total,
+        "created_at": order.created_at,
+        "item_label": item_label,
+        "image": image,
+    }
+
+
 @extend_schema(tags=["Admin"])
 class AdminOrderAlertsView(APIView):
     """
-    Lightweight feed for the admin notification bell: pending orders + unread feedback.
-    Smaller payload than full list endpoints — meant for frequent polling.
+    Lightweight feed for the admin notification bell:
+    pending orders + unfinished (abandoned SSL) + unread feedback.
     """
 
     permission_classes = [IsStaff]
 
     def get(self, request):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
         from . import sslcommerz
 
         sslcommerz.expire_stale_ssl_orders()
@@ -648,33 +679,16 @@ class AdminOrderAlertsView(APIView):
         )
         pending_total = pending_qs.count()
         orders = pending_qs.prefetch_related("items__menu_item").order_by("-created_at")[:15]
-        results = []
-        for order in orders:
-            items = list(order.items.all())
-            image = None
-            for line in items:
-                menu = getattr(line, "menu_item", None)
-                if menu is not None and menu.image:
-                    url = menu.image.url
-                    image = request.build_absolute_uri(url) if url.startswith("/") else url
-                    break
-            if len(items) == 1:
-                item_label = items[0].name
-            elif items:
-                item_label = f"{items[0].name} +{len(items) - 1}"
-            else:
-                item_label = "Items"
-            results.append(
-                {
-                    "order_id": order.public_id,
-                    "customer_name": order.customer_name,
-                    "mode": order.mode,
-                    "total": order.total,
-                    "created_at": order.created_at,
-                    "item_label": item_label,
-                    "image": image,
-                }
-            )
+        results = [_order_alert_row(order, request) for order in orders]
+
+        # Recent unfinished checkouts — contact the customer (same story as the kitchen email).
+        unfinished_since = timezone.now() - timedelta(hours=48)
+        unfinished_qs = (
+            Order.objects.filter(status=Order.Status.UNFINISHED, updated_at__gte=unfinished_since)
+            .prefetch_related("items__menu_item")
+            .order_by("-updated_at")[:20]
+        )
+        unfinished = [_order_alert_row(order, request) for order in unfinished_qs]
 
         feedback = []
         feedback_unread = 0
@@ -697,6 +711,8 @@ class AdminOrderAlertsView(APIView):
             {
                 "count": pending_total,
                 "results": results,
+                "unfinished_count": len(unfinished),
+                "unfinished": unfinished,
                 "feedback_unread": feedback_unread,
                 "feedback": feedback,
             }
