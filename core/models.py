@@ -183,6 +183,17 @@ class TodaysOffer(models.Model):
         blank=True,
         help_text="Weekdays this offer runs (0=Mon … 6=Sun). Empty = every day.",
     )
+    # Both blank = all day. Otherwise customers only see the deal inside this local-time window.
+    start_time = models.TimeField(
+        null=True,
+        blank=True,
+        help_text="Local time the offer becomes live (blank = from the start of the day).",
+    )
+    end_time = models.TimeField(
+        null=True,
+        blank=True,
+        help_text="Local time the offer stops (blank = until the end of the day).",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -205,15 +216,40 @@ class TodaysOffer(models.Model):
     def normalized_weekdays(self) -> list[int]:
         return clean_weekdays(self.weekdays)
 
+    def in_time_window(self, at_time=None) -> bool:
+        """True if local time is inside start_time–end_time (empty bounds = all day)."""
+        if self.start_time is None and self.end_time is None:
+            return True
+        from django.utils import timezone
+
+        now = at_time if at_time is not None else timezone.localtime().time().replace(microsecond=0)
+        start = self.start_time
+        end = self.end_time
+        if start is not None and end is not None:
+            if start <= end:
+                return start <= now <= end
+            # Overnight window (e.g. 22:00 → 02:00).
+            return now >= start or now <= end
+        if start is not None:
+            return now >= start
+        return now <= end
+
     def runs_on(self, weekday: int | None = None) -> bool:
-        """True if this offer should show on the given weekday (local today if omitted)."""
+        """
+        True if this offer should show now (or on a given weekday).
+        When weekday is omitted, also requires the current local time to be in the window.
+        """
         if not self.is_active:
             return False
         from django.utils import timezone
 
         day = timezone.localdate().weekday() if weekday is None else weekday
         days = self.normalized_weekdays()
-        return not days or day in days
+        if days and day not in days:
+            return False
+        if weekday is None:
+            return self.in_time_window()
+        return True
 
     def __str__(self):
         return self.menu_item.name

@@ -1114,6 +1114,24 @@ def _validate_weekdays(value):
     return out
 
 
+def _fmt_time(value) -> str:
+    if value is None:
+        return ""
+    return value.strftime("%H:%M") if hasattr(value, "strftime") else str(value)[:5]
+
+
+def _fmt_offer_window(offer) -> str:
+    start = _fmt_time(getattr(offer, "start_time", None))
+    end = _fmt_time(getattr(offer, "end_time", None))
+    if start and end:
+        return f"{start}–{end}"
+    if start:
+        return f"from {start}"
+    if end:
+        return f"until {end}"
+    return "all day"
+
+
 class AdminOfferSerializer(serializers.ModelSerializer):
     menu_item_id = serializers.CharField(source="menu_item.slug", read_only=True)
     menu_item_name = serializers.CharField(source="menu_item.name", read_only=True)
@@ -1125,6 +1143,8 @@ class AdminOfferSerializer(serializers.ModelSerializer):
         required=False,
         allow_empty=True,
     )
+    start_time = serializers.TimeField(required=False, allow_null=True, format="%H:%M")
+    end_time = serializers.TimeField(required=False, allow_null=True, format="%H:%M")
     live_today = serializers.SerializerMethodField()
 
     class Meta:
@@ -1139,6 +1159,8 @@ class AdminOfferSerializer(serializers.ModelSerializer):
             "sort_order",
             "is_active",
             "weekdays",
+            "start_time",
+            "end_time",
             "live_today",
         ]
         read_only_fields = [
@@ -1151,7 +1173,7 @@ class AdminOfferSerializer(serializers.ModelSerializer):
         ]
 
     def get_live_today(self, obj):
-        # Match storefront rules: schedule + active offer + the item is on today's menu.
+        # Match storefront rules: schedule + time window + active offer + item on today's menu.
         return obj.menu_item.is_on_menu() and obj.runs_on()
 
     def validate_weekdays(self, value):
@@ -1174,6 +1196,8 @@ class AdminOfferCreateSerializer(serializers.Serializer):
         allow_empty=True,
         default=list,
     )
+    start_time = serializers.TimeField(required=False, allow_null=True, format="%H:%M")
+    end_time = serializers.TimeField(required=False, allow_null=True, format="%H:%M")
 
     def validate_menu_item_id(self, value):
         item = MenuItem.objects.filter(slug=value).first()
@@ -1203,6 +1227,8 @@ class AdminOfferCreateSerializer(serializers.Serializer):
             sort_order=validated_data.get("sort_order", 0),
             is_active=validated_data.get("is_active", True),
             weekdays=validated_data.get("weekdays") or [],
+            start_time=validated_data.get("start_time"),
+            end_time=validated_data.get("end_time"),
         )
 
 
@@ -1242,6 +1268,7 @@ class AdminOfferListView(RequireAdminWriteMixin, generics.ListCreateAPIView):
                 f"Added today's offer for “{item_name}”: {price_bit}"
                 f" · {'active' if offer.is_active else 'hidden'}"
                 f" · schedule {_fmt_weekdays(offer.weekdays or [])}"
+                f" · {_fmt_offer_window(offer)}"
             ),
         )
         return Response(AdminOfferSerializer(offer).data, status=status.HTTP_201_CREATED)
@@ -1261,6 +1288,8 @@ class AdminOfferDetailView(RequireAdminWriteMixin, APIView):
             "is_active": offer.is_active,
             "weekdays": list(offer.weekdays or []),
             "sort_order": offer.sort_order,
+            "start_time": _fmt_time(offer.start_time) or None,
+            "end_time": _fmt_time(offer.end_time) or None,
         }
         serializer = AdminOfferSerializer(offer, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -1270,6 +1299,8 @@ class AdminOfferDetailView(RequireAdminWriteMixin, APIView):
             "is_active": offer.is_active,
             "weekdays": list(offer.weekdays or []),
             "sort_order": offer.sort_order,
+            "start_time": _fmt_time(offer.start_time) or None,
+            "end_time": _fmt_time(offer.end_time) or None,
         }
         _audit(
             request,
@@ -1284,6 +1315,8 @@ class AdminOfferDetailView(RequireAdminWriteMixin, APIView):
                     "is_active": "visibility",
                     "weekdays": "schedule",
                     "sort_order": "sort order",
+                    "start_time": "starts",
+                    "end_time": "ends",
                 },
             ),
         )

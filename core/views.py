@@ -86,7 +86,7 @@ class TodaysOffersView(generics.ListAPIView):
         )
 
     def list(self, request, *args, **kwargs):
-        # Honor per-offer weekday schedule (empty weekdays = every day).
+        # Honor per-offer weekday + time window (empty weekdays/times = always on when active).
         items = [m for m in self.get_queryset() if m.runs_on() and m.offer.runs_on()]
         serializer = self.get_serializer(items, many=True)
         return Response(serializer.data)
