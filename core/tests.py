@@ -220,6 +220,22 @@ class SslcommerzCallbackTests(ApiTestBase):
 
     @override_settings(ORDERS_NOTIFY_EMAIL="kitchen@example.com")
     @patch("core.emails._send")
+    def test_browser_back_abandon_marks_unfinished(self, mock_send):
+        order = self._unpaid_ssl_order()
+        res = self.client.post(
+            reverse("ssl-abandon"),
+            data={"order": order.public_id},
+            content_type="application/json",
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.json().get("abandoned"))
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.UNFINISHED)
+        self.assertEqual(order.payment_status, Order.PaymentStatus.FAILED)
+        self.assertTrue(mock_send.called)
+
+    @override_settings(ORDERS_NOTIFY_EMAIL="kitchen@example.com")
+    @patch("core.emails._send")
     def test_stale_unpaid_ssl_expires_to_unfinished(self, mock_send):
         from datetime import timedelta
 

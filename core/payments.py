@@ -116,6 +116,41 @@ def ssl_cancel(request):
 
 
 @csrf_exempt
+@require_http_methods(["POST"])
+def ssl_abandon(request):
+    """
+    Storefront calls this when the customer hits the browser Back button from SSLCommerz
+    (no cancel callback). Same outcome as ssl_cancel: Unfinished + kitchen email.
+    """
+    import json
+
+    from django.http import JsonResponse
+
+    order_id = ""
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+        order_id = str(body.get("order") or body.get("tran_id") or "").strip()
+    except Exception:
+        order_id = (request.POST.get("order") or request.POST.get("tran_id") or "").strip()
+    if not order_id:
+        return JsonResponse({"detail": "Missing order id.", "abandoned": False}, status=400)
+
+    order = Order.objects.filter(public_id=order_id, payment_method=Order.Payment.SSL).first()
+    if not order:
+        return JsonResponse({"detail": "Order not found.", "abandoned": False}, status=404)
+
+    newly = sslcommerz.mark_order_failed(order)
+    return JsonResponse(
+        {
+            "order": order.public_id,
+            "abandoned": newly,
+            "status": order.status,
+            "payment_status": order.payment_status,
+        }
+    )
+
+
+@csrf_exempt
 @require_http_methods(["POST", "GET"])
 def ssl_ipn(request):
     """

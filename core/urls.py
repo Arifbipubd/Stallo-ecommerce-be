@@ -16,6 +16,7 @@ urlpatterns = [
     path("payments/sslcommerz/success/", payments.ssl_success, name="ssl-success"),
     path("payments/sslcommerz/fail/", payments.ssl_fail, name="ssl-fail"),
     path("payments/sslcommerz/cancel/", payments.ssl_cancel, name="ssl-cancel"),
+    path("payments/sslcommerz/abandon/", payments.ssl_abandon, name="ssl-abandon"),
     path("payments/sslcommerz/ipn/", payments.ssl_ipn, name="ssl-ipn"),
     path("orders/mine/", views.MyOrdersView.as_view(), name="orders-mine"),
     path("auth/register/", views.RegisterView.as_view(), name="auth-register"),
