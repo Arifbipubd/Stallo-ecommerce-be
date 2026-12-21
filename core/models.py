@@ -699,6 +699,9 @@ class JobApplication(models.Model):
         ordering = ["-created_at"]
         verbose_name = "job application"
         verbose_name_plural = "job applications"
+        constraints = [
+            models.UniqueConstraint(fields=["job", "phone"], name="uniq_job_application_phone"),
+        ]
 
     def __str__(self):
         return f"{self.name} · {self.job_id}"

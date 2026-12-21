@@ -10,6 +10,8 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from django.conf import settings
+from django.db import IntegrityError
+from django.db.models import Q
 
 from . import hours
 from .auth import SoftTokenAuthentication
@@ -29,6 +31,7 @@ from .serializers import (
     OrderReceiptSerializer,
     OutletSerializer,
     PickupSlotsSerializer,
+    normalize_phone,
 )
 
 
@@ -527,11 +530,7 @@ class CareerApplySerializer(serializers.Serializer):
         return name
 
     def validate_phone(self, value):
-        phone = re.sub(r"\s+", "", (value or "").strip())
-        digits = re.sub(r"\D", "", phone)
-        if len(digits) < 10:
-            raise serializers.ValidationError("Enter a valid mobile number.")
-        return phone
+        return normalize_phone(value)
 
     def validate_cv(self, value):
         from .images import validate_cv_file
@@ -548,6 +547,19 @@ class CareerApplySerializer(serializers.Serializer):
         if not job:
             raise serializers.ValidationError("That vacancy is no longer open.")
         return value
+
+    def validate(self, attrs):
+        job_id = attrs.get("job_id")
+        phone = attrs.get("phone")
+        if job_id and phone:
+            already = JobApplication.objects.filter(job_id=job_id).filter(
+                Q(phone=phone) | Q(phone=f"+88{phone}") | Q(phone=f"88{phone}")
+            )
+            if already.exists():
+                raise serializers.ValidationError(
+                    {"phone": "You already applied for this position earlier."}
+                )
+        return attrs
 
 
 @extend_schema(tags=["Careers"], summary="Apply for a vacancy")
@@ -570,7 +582,13 @@ class CareerApplyView(APIView):
         )
         application.cv = data["cv"]
         application.full_clean()
-        application.save()
+        try:
+            application.save()
+        except IntegrityError:
+            return Response(
+                {"phone": ["You already applied for this position earlier."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return Response(
             {"id": application.pk, "message": "Thanks — we received your application."},
             status=status.HTTP_201_CREATED,
