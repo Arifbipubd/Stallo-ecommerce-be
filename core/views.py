@@ -492,6 +492,28 @@ class CareerListView(APIView):
         )
 
 
+class CareerDetailView(APIView):
+    """One live vacancy, including the full job description."""
+
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, pk: int):
+        job = JobPost.objects.filter(pk=pk, is_active=True).first()
+        if not job:
+            return Response({"detail": "That vacancy is no longer open."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(
+            {
+                "id": job.pk,
+                "role": job.role,
+                "role_label": job.get_role_display(),
+                "title": job.title,
+                "blurb": job.blurb,
+                "description": job.description,
+            }
+        )
+
+
 class CareerApplySerializer(serializers.Serializer):
     job_id = serializers.IntegerField()
     name = serializers.CharField(max_length=120)

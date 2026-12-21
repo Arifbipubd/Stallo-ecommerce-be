@@ -14,6 +14,7 @@ urlpatterns = [
     path("feedback/", views.FeedbackCreateView.as_view(), name="feedback-create"),
     path("careers/", views.CareerListView.as_view(), name="career-list"),
     path("careers/apply/", views.CareerApplyView.as_view(), name="career-apply"),
+    path("careers/<int:pk>/", views.CareerDetailView.as_view(), name="career-detail"),
     path("orders/", views.OrderCreateView.as_view(), name="order-create"),
     path("payments/sslcommerz/success/", payments.ssl_success, name="ssl-success"),
     path("payments/sslcommerz/fail/", payments.ssl_fail, name="ssl-fail"),

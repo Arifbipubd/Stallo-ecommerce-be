@@ -307,7 +307,7 @@ class CustomerFeedbackAdmin(admin.ModelAdmin):
 class JobPostAdmin(admin.ModelAdmin):
     list_display = ("title", "role", "is_active", "sort_order", "created_at")
     list_filter = ("role", "is_active")
-    search_fields = ("title", "blurb")
+    search_fields = ("title", "blurb", "description")
 
     def _allowed(self, request) -> bool:
         from .admin_api import is_admin_or_above

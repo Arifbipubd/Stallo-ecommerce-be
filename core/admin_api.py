@@ -2093,6 +2093,7 @@ def _job_row(job) -> dict:
         "role_label": job.get_role_display(),
         "title": job.title,
         "blurb": job.blurb,
+        "description": job.description,
         "is_active": job.is_active,
         "sort_order": job.sort_order,
         "applications_count": getattr(job, "applications_count", None)
@@ -2148,6 +2149,7 @@ class AdminJobWriteSerializer(serializers.Serializer):
     role = serializers.ChoiceField(choices=JobPost.Role.choices)
     title = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
     blurb = serializers.CharField(max_length=800, required=False, allow_blank=True, default="")
+    description = serializers.CharField(max_length=8000, required=False, allow_blank=True, default="")
     is_active = serializers.BooleanField(required=False, default=True)
     sort_order = serializers.IntegerField(required=False, default=0, min_value=0)
 
@@ -2161,7 +2163,12 @@ class AdminJobListView(APIView):
         qs = JobPost.objects.annotate(applications_count=Count("applications"))
         q = (request.query_params.get("q") or "").strip()
         if q:
-            qs = qs.filter(Q(title__icontains=q) | Q(blurb__icontains=q) | Q(role__icontains=q))
+            qs = qs.filter(
+                Q(title__icontains=q)
+                | Q(blurb__icontains=q)
+                | Q(description__icontains=q)
+                | Q(role__icontains=q)
+            )
         paginator = AdminPagination()
         page = paginator.paginate_queryset(qs, request, view=self)
         return paginator.get_paginated_response([_job_row(row) for row in page])
@@ -2174,6 +2181,7 @@ class AdminJobListView(APIView):
             role=data["role"],
             title=(data.get("title") or "").strip(),
             blurb=(data.get("blurb") or "").strip(),
+            description=(data.get("description") or "").strip(),
             is_active=data.get("is_active", True),
             sort_order=data.get("sort_order") or 0,
         )
@@ -2206,6 +2214,8 @@ class AdminJobDetailView(APIView):
             job.title = (data.get("title") or "").strip() or job.get_role_display()
         if "blurb" in data:
             job.blurb = (data.get("blurb") or "").strip()
+        if "description" in data:
+            job.description = (data.get("description") or "").strip()
         if "is_active" in data:
             job.is_active = bool(data["is_active"])
         if "sort_order" in data:

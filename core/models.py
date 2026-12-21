@@ -662,6 +662,11 @@ class JobPost(models.Model):
     role = models.CharField(max_length=20, choices=Role.choices)
     title = models.CharField(max_length=120)
     blurb = models.TextField(max_length=800, blank=True, default="")
+    description = models.TextField(
+        blank=True,
+        default="",
+        help_text="Full job description shown on the website vacancy page.",
+    )
     is_active = models.BooleanField(default=True, help_text="Untick to hide from the website without deleting.")
     sort_order = models.PositiveIntegerField(default=0, help_text="Smaller numbers show first.")
     created_at = models.DateTimeField(auto_now_add=True)
