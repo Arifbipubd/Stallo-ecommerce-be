@@ -9,6 +9,8 @@ from .models import (
     Category,
     Customer,
     CustomerFeedback,
+    JobApplication,
+    JobPost,
     MenuItem,
     Order,
     OrderActivity,
@@ -278,6 +280,61 @@ class CustomerFeedbackAdmin(admin.ModelAdmin):
     list_display = ("name", "rating", "is_read", "phone", "created_at")
     list_filter = ("is_read", "rating", "created_at")
     search_fields = ("name", "phone", "email", "message")
+    readonly_fields = ("created_at",)
+
+    def _allowed(self, request) -> bool:
+        from .admin_api import is_admin_or_above
+
+        return bool(request.user.is_active and request.user.is_staff and is_admin_or_above(request.user))
+
+    def has_module_permission(self, request):
+        return self._allowed(request)
+
+    def has_view_permission(self, request, obj=None):
+        return self._allowed(request)
+
+    def has_change_permission(self, request, obj=None):
+        return self._allowed(request)
+
+    def has_delete_permission(self, request, obj=None):
+        return self._allowed(request)
+
+    def has_add_permission(self, request):
+        return False
+
+
+@admin.register(JobPost)
+class JobPostAdmin(admin.ModelAdmin):
+    list_display = ("title", "role", "is_active", "sort_order", "created_at")
+    list_filter = ("role", "is_active")
+    search_fields = ("title", "blurb")
+
+    def _allowed(self, request) -> bool:
+        from .admin_api import is_admin_or_above
+
+        return bool(request.user.is_active and request.user.is_staff and is_admin_or_above(request.user))
+
+    def has_module_permission(self, request):
+        return self._allowed(request)
+
+    def has_view_permission(self, request, obj=None):
+        return self._allowed(request)
+
+    def has_change_permission(self, request, obj=None):
+        return self._allowed(request)
+
+    def has_delete_permission(self, request, obj=None):
+        return self._allowed(request)
+
+    def has_add_permission(self, request):
+        return self._allowed(request)
+
+
+@admin.register(JobApplication)
+class JobApplicationAdmin(admin.ModelAdmin):
+    list_display = ("name", "phone", "job", "is_read", "created_at")
+    list_filter = ("is_read", "job__role", "created_at")
+    search_fields = ("name", "phone", "job__title")
     readonly_fields = ("created_at",)
 
     def _allowed(self, request) -> bool:

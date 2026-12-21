@@ -58,3 +58,24 @@ def addon_image_path(instance, filename: str) -> str:
 def feedback_image_path(instance, filename: str) -> str:
     """Customer feedback photos — also under menu/ for the existing S3 policy."""
     return f"menu/feedback-{uuid.uuid4().hex[:12]}.webp"
+
+
+CV_EXTENSIONS = ("pdf", "doc", "docx", "jpg", "jpeg", "png")
+MAX_CV_BYTES = 8 * 1024 * 1024
+
+
+def cv_file_path(instance, filename: str) -> str:
+    """Job CVs live in applicants/cv/ — separate from public menu pictures."""
+    ext = (filename.rsplit(".", 1)[-1] if "." in filename else "pdf").lower()
+    if ext not in CV_EXTENSIONS:
+        ext = "pdf"
+    return f"applicants/cv/{uuid.uuid4().hex[:12]}.{ext}"
+
+
+def validate_cv_file(file) -> None:
+    name = (getattr(file, "name", "") or "").lower()
+    ext = name.rsplit(".", 1)[-1] if "." in name else ""
+    if ext not in CV_EXTENSIONS:
+        raise ValidationError("Upload a CV as PDF, Word, or an image (JPG/PNG).")
+    if file.size > MAX_CV_BYTES:
+        raise ValidationError("The CV is too big. The limit is 8 MB.")

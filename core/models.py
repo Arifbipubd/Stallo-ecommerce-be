@@ -7,7 +7,15 @@ from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.utils.text import slugify
 
-from .images import addon_image_path, feedback_image_path, menu_image_path, optimize, validate_image_size
+from .images import (
+    addon_image_path,
+    cv_file_path,
+    feedback_image_path,
+    menu_image_path,
+    optimize,
+    validate_cv_file,
+    validate_image_size,
+)
 
 # No 0/O/1/I so order numbers are easy to read out over the phone.
 _ORDER_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -553,6 +561,9 @@ class PanelActivity(models.Model):
         OUTLET_CREATE = "outlet_create", "Added outlet"
         OUTLET_UPDATE = "outlet_update", "Updated outlet"
         OUTLET_DELETE = "outlet_delete", "Deleted outlet"
+        JOB_CREATE = "job_create", "Added job"
+        JOB_UPDATE = "job_update", "Updated job"
+        JOB_DELETE = "job_delete", "Deleted job"
 
     action = models.CharField(max_length=32, choices=Action.choices)
     actor_username = models.CharField(max_length=150, blank=True, default="")
@@ -637,3 +648,58 @@ class CustomerFeedback(models.Model):
 def _delete_feedback_picture(sender, instance, **kwargs):
     if instance.image:
         instance.image.storage.delete(instance.image.name)
+
+
+class JobPost(models.Model):
+    """A vacancy shown on the public /career page. Managed by admin / superuser."""
+
+    class Role(models.TextChoices):
+        TEAM_MEMBER = "team_member", "Team Member"
+        IN_CHARGE = "in_charge", "In-charge"
+        RIDER = "rider", "Rider"
+        CASHIER = "cashier", "Cashier"
+
+    role = models.CharField(max_length=20, choices=Role.choices)
+    title = models.CharField(max_length=120)
+    blurb = models.TextField(max_length=800, blank=True, default="")
+    is_active = models.BooleanField(default=True, help_text="Untick to hide from the website without deleting.")
+    sort_order = models.PositiveIntegerField(default=0, help_text="Smaller numbers show first.")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["sort_order", "-created_at"]
+        verbose_name = "job post"
+        verbose_name_plural = "job posts"
+
+    def save(self, *args, **kwargs):
+        if not (self.title or "").strip():
+            self.title = self.get_role_display()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.title
+
+
+class JobApplication(models.Model):
+    """A career application: name, phone, and CV stored on S3 under applicants/cv/."""
+
+    job = models.ForeignKey(JobPost, on_delete=models.CASCADE, related_name="applications")
+    name = models.CharField(max_length=120)
+    phone = models.CharField(max_length=20)
+    cv = models.FileField(upload_to=cv_file_path, validators=[validate_cv_file])
+    is_read = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "job application"
+        verbose_name_plural = "job applications"
+
+    def __str__(self):
+        return f"{self.name} · {self.job_id}"
+
+
+@receiver(post_delete, sender=JobApplication)
+def _delete_application_cv(sender, instance, **kwargs):
+    if instance.cv:
+        instance.cv.storage.delete(instance.cv.name)

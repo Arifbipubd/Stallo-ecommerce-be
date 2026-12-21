@@ -12,6 +12,8 @@ urlpatterns = [
     path("pickup-slots/", views.pickup_slots, name="pickup-slots"),
     path("delivery-check/", views.delivery_check, name="delivery-check"),
     path("feedback/", views.FeedbackCreateView.as_view(), name="feedback-create"),
+    path("careers/", views.CareerListView.as_view(), name="career-list"),
+    path("careers/apply/", views.CareerApplyView.as_view(), name="career-apply"),
     path("orders/", views.OrderCreateView.as_view(), name="order-create"),
     path("payments/sslcommerz/success/", payments.ssl_success, name="ssl-success"),
     path("payments/sslcommerz/fail/", payments.ssl_fail, name="ssl-fail"),
@@ -52,4 +54,12 @@ urlpatterns = [
     path("admin/activity/", admin_api.AdminPanelActivityListView.as_view(), name="admin-activity"),
     path("admin/feedback/", admin_api.AdminFeedbackListView.as_view(), name="admin-feedback"),
     path("admin/feedback/<int:pk>/", admin_api.AdminFeedbackDetailView.as_view(), name="admin-feedback-detail"),
+    path("admin/jobs/", admin_api.AdminJobListView.as_view(), name="admin-jobs"),
+    path("admin/jobs/<int:pk>/", admin_api.AdminJobDetailView.as_view(), name="admin-job-detail"),
+    path("admin/job-applications/", admin_api.AdminJobApplicationListView.as_view(), name="admin-job-applications"),
+    path(
+        "admin/job-applications/<int:pk>/",
+        admin_api.AdminJobApplicationDetailView.as_view(),
+        name="admin-job-application-detail",
+    ),
 ]

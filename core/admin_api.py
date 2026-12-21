@@ -33,6 +33,8 @@ from .models import (
     AddOn,
     Category,
     CustomerFeedback,
+    JobApplication,
+    JobPost,
     MenuItem,
     Order,
     OrderItem,
@@ -2076,4 +2078,211 @@ class AdminFeedbackDetailView(APIView):
         if not feedback:
             return Response({"detail": "Feedback not found."}, status=status.HTTP_404_NOT_FOUND)
         feedback.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# --- careers -----------------------------------------------------------------
+
+JOB_ROLES = {c[0] for c in JobPost.Role.choices}
+
+
+def _job_row(job) -> dict:
+    return {
+        "id": job.pk,
+        "role": job.role,
+        "role_label": job.get_role_display(),
+        "title": job.title,
+        "blurb": job.blurb,
+        "is_active": job.is_active,
+        "sort_order": job.sort_order,
+        "applications_count": getattr(job, "applications_count", None)
+        if getattr(job, "applications_count", None) is not None
+        else job.applications.count(),
+        "created_at": job.created_at,
+    }
+
+
+def _cv_url(application, request):
+    if not application.cv:
+        return None
+    name = application.cv.name or ""
+    if not name:
+        return None
+    from django.conf import settings
+
+    # applicants/cv is not public — hand admin a short-lived signed URL on S3.
+    if getattr(settings, "USE_S3", False):
+        import os
+
+        import boto3
+
+        region = os.getenv("AWS_S3_REGION_NAME") or None
+        client = boto3.client("s3", region_name=region)
+        return client.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": settings.AWS_STORAGE_BUCKET_NAME, "Key": name},
+            ExpiresIn=3600,
+        )
+    url = application.cv.url
+    return request.build_absolute_uri(url) if request and url.startswith("/") else url
+
+
+def _application_row(row, request) -> dict:
+    job = row.job
+    return {
+        "id": row.pk,
+        "job_id": row.job_id,
+        "job_title": job.title if job else "",
+        "role": job.role if job else "",
+        "role_label": job.get_role_display() if job else "",
+        "name": row.name,
+        "phone": row.phone,
+        "cv": _cv_url(row, request),
+        "cv_name": (row.cv.name or "").rsplit("/", 1)[-1] if row.cv else "",
+        "is_read": row.is_read,
+        "created_at": row.created_at,
+    }
+
+
+class AdminJobWriteSerializer(serializers.Serializer):
+    role = serializers.ChoiceField(choices=JobPost.Role.choices)
+    title = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
+    blurb = serializers.CharField(max_length=800, required=False, allow_blank=True, default="")
+    is_active = serializers.BooleanField(required=False, default=True)
+    sort_order = serializers.IntegerField(required=False, default=0, min_value=0)
+
+
+@extend_schema(tags=["Admin"])
+class AdminJobListView(APIView):
+    permission_classes = [IsAdminRole]
+    pagination_class = AdminPagination
+
+    def get(self, request):
+        qs = JobPost.objects.annotate(applications_count=Count("applications"))
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(Q(title__icontains=q) | Q(blurb__icontains=q) | Q(role__icontains=q))
+        paginator = AdminPagination()
+        page = paginator.paginate_queryset(qs, request, view=self)
+        return paginator.get_paginated_response([_job_row(row) for row in page])
+
+    def post(self, request):
+        serializer = AdminJobWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        job = JobPost.objects.create(
+            role=data["role"],
+            title=(data.get("title") or "").strip(),
+            blurb=(data.get("blurb") or "").strip(),
+            is_active=data.get("is_active", True),
+            sort_order=data.get("sort_order") or 0,
+        )
+        _audit(
+            request,
+            action=PanelActivity.Action.JOB_CREATE,
+            target=str(job.pk),
+            message=f"Added job “{job.title}” ({job.get_role_display()})",
+        )
+        return Response(_job_row(job), status=status.HTTP_201_CREATED)
+
+
+@extend_schema(tags=["Admin"])
+class AdminJobDetailView(APIView):
+    permission_classes = [IsAdminRole]
+
+    def get_object(self, pk: int):
+        return JobPost.objects.filter(pk=pk).first()
+
+    def patch(self, request, pk: int):
+        job = self.get_object(pk)
+        if not job:
+            return Response({"detail": "Job not found."}, status=status.HTTP_404_NOT_FOUND)
+        serializer = AdminJobWriteSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        if "role" in data:
+            job.role = data["role"]
+        if "title" in data:
+            job.title = (data.get("title") or "").strip() or job.get_role_display()
+        if "blurb" in data:
+            job.blurb = (data.get("blurb") or "").strip()
+        if "is_active" in data:
+            job.is_active = bool(data["is_active"])
+        if "sort_order" in data:
+            job.sort_order = data["sort_order"] or 0
+        job.save()
+        _audit(
+            request,
+            action=PanelActivity.Action.JOB_UPDATE,
+            target=str(job.pk),
+            message=f"Updated job “{job.title}”",
+        )
+        return Response(_job_row(job))
+
+    def delete(self, request, pk: int):
+        job = self.get_object(pk)
+        if not job:
+            return Response({"detail": "Job not found."}, status=status.HTTP_404_NOT_FOUND)
+        title = job.title
+        job.delete()
+        _audit(
+            request,
+            action=PanelActivity.Action.JOB_DELETE,
+            target=str(pk),
+            message=f"Deleted job “{title}”",
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@extend_schema(tags=["Admin"])
+class AdminJobApplicationListView(APIView):
+    permission_classes = [IsAdminRole]
+
+    def get(self, request):
+        qs = JobApplication.objects.select_related("job")
+        unread = request.query_params.get("unread")
+        if unread == "1":
+            qs = qs.filter(is_read=False)
+        job_id = request.query_params.get("job")
+        if job_id:
+            qs = qs.filter(job_id=job_id)
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(name__icontains=q)
+                | Q(phone__icontains=q)
+                | Q(job__title__icontains=q)
+            )
+        paginator = AdminPagination()
+        page = paginator.paginate_queryset(qs, request, view=self)
+        return paginator.get_paginated_response([_application_row(row, request) for row in page])
+
+
+@extend_schema(tags=["Admin"])
+class AdminJobApplicationDetailView(APIView):
+    permission_classes = [IsAdminRole]
+
+    def get_object(self, pk: int):
+        return JobApplication.objects.select_related("job").filter(pk=pk).first()
+
+    def get(self, request, pk: int):
+        row = self.get_object(pk)
+        if not row:
+            return Response({"detail": "Application not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(_application_row(row, request))
+
+    def patch(self, request, pk: int):
+        row = self.get_object(pk)
+        if not row:
+            return Response({"detail": "Application not found."}, status=status.HTTP_404_NOT_FOUND)
+        if "is_read" in request.data:
+            row.is_read = bool(request.data.get("is_read"))
+            row.save(update_fields=["is_read"])
+        return Response(_application_row(row, request))
+
+    def delete(self, request, pk: int):
+        row = self.get_object(pk)
+        if not row:
+            return Response({"detail": "Application not found."}, status=status.HTTP_404_NOT_FOUND)
+        row.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)

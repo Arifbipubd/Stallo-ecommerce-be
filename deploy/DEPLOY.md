@@ -90,7 +90,7 @@ name, and the API hands the storefront the full public address. Do this once, be
    }
    ```
 
-   Only the `menu/` folder is public, nothing else in the bucket.
+   Only the `menu/` folder is public, nothing else in the bucket. Job CVs go to `applicants/cv/` and stay private.
 3. **Let the server write to it, with no keys:** IAM → Policies → Create policy (JSON), then IAM → Roles → create a role
    for **EC2** with that policy and attach it to your instance (EC2 → Instance → Actions → Security → Modify IAM role).
    The same role can also carry the backup permission from step 6.
@@ -98,11 +98,18 @@ name, and the API hands the storefront the full public address. Do this once, be
    ```json
    {
      "Version": "2012-10-17",
-     "Statement": [{
-       "Effect": "Allow",
-       "Action": ["s3:PutObject", "s3:DeleteObject"],
-       "Resource": "arn:aws:s3:::stallo-media/menu/*"
-     }]
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Action": ["s3:PutObject", "s3:DeleteObject"],
+         "Resource": "arn:aws:s3:::stallo-media/menu/*"
+       },
+       {
+         "Effect": "Allow",
+         "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"],
+         "Resource": "arn:aws:s3:::stallo-media/applicants/cv/*"
+       }
+     ]
    }
    ```
 

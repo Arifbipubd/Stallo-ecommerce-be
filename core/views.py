@@ -13,7 +13,7 @@ from django.conf import settings
 
 from . import hours
 from .auth import SoftTokenAuthentication
-from .models import AddOn, Address, Category, MenuItem, Order, Outlet
+from .models import AddOn, Address, Category, JobApplication, JobPost, MenuItem, Order, Outlet
 from .serializers import (
     AddressSerializer,
     AuthResponseSerializer,
@@ -464,5 +464,92 @@ class FeedbackCreateView(APIView):
         feedback.save()
         return Response(
             {"id": feedback.pk, "message": "Thanks — we got your feedback."},
+            status=status.HTTP_201_CREATED,
+        )
+
+
+# --- public careers ----------------------------------------------------------
+
+class CareerListView(APIView):
+    """Active vacancies for the website /career page."""
+
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        rows = JobPost.objects.filter(is_active=True)
+        return Response(
+            [
+                {
+                    "id": row.pk,
+                    "role": row.role,
+                    "role_label": row.get_role_display(),
+                    "title": row.title,
+                    "blurb": row.blurb,
+                }
+                for row in rows
+            ]
+        )
+
+
+class CareerApplySerializer(serializers.Serializer):
+    job_id = serializers.IntegerField()
+    name = serializers.CharField(max_length=120)
+    phone = serializers.CharField(max_length=20)
+    cv = serializers.FileField()
+
+    def validate_name(self, value):
+        name = (value or "").strip()
+        if len(name) < 2:
+            raise serializers.ValidationError("Please enter your name.")
+        return name
+
+    def validate_phone(self, value):
+        phone = re.sub(r"\s+", "", (value or "").strip())
+        digits = re.sub(r"\D", "", phone)
+        if len(digits) < 10:
+            raise serializers.ValidationError("Enter a valid mobile number.")
+        return phone
+
+    def validate_cv(self, value):
+        from .images import validate_cv_file
+        from django.core.exceptions import ValidationError as DjangoValidationError
+
+        try:
+            validate_cv_file(value)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages[0] if exc.messages else "Invalid CV file.") from exc
+        return value
+
+    def validate_job_id(self, value):
+        job = JobPost.objects.filter(pk=value, is_active=True).first()
+        if not job:
+            raise serializers.ValidationError("That vacancy is no longer open.")
+        return value
+
+
+@extend_schema(tags=["Careers"], summary="Apply for a vacancy")
+class CareerApplyView(APIView):
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+    parser_classes = [JSONParser, MultiPartParser, FormParser]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "orders"
+
+    def post(self, request):
+        serializer = CareerApplySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        job = JobPost.objects.get(pk=data["job_id"])
+        application = JobApplication(
+            job=job,
+            name=data["name"],
+            phone=data["phone"],
+        )
+        application.cv = data["cv"]
+        application.full_clean()
+        application.save()
+        return Response(
+            {"id": application.pk, "message": "Thanks — we received your application."},
             status=status.HTTP_201_CREATED,
         )
