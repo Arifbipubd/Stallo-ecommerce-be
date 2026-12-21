@@ -485,8 +485,6 @@ class CareerListView(APIView):
             [
                 {
                     "id": row.pk,
-                    "role": row.role,
-                    "role_label": row.get_role_display(),
                     "title": row.title,
                     "blurb": row.blurb,
                 }
@@ -508,19 +506,51 @@ class CareerDetailView(APIView):
         return Response(
             {
                 "id": job.pk,
-                "role": job.role,
-                "role_label": job.get_role_display(),
                 "title": job.title,
                 "blurb": job.blurb,
                 "description": job.description,
+                "positions": [
+                    {"value": value, "label": label} for value, label in JobPost.Role.choices
+                ],
             }
         )
+
+
+class PositionListField(serializers.ListField):
+    """Accept repeated multipart keys or a JSON list of role values."""
+
+    child = serializers.ChoiceField(choices=JobPost.Role.choices)
+    default_error_messages = {
+        **serializers.ListField.default_error_messages,
+        "required": "Please choose at least one position.",
+        "empty": "Please choose at least one position.",
+        "not_a_list": "Please choose at least one position.",
+    }
+
+    def get_value(self, dictionary):
+        if hasattr(dictionary, "getlist"):
+            values = dictionary.getlist(self.field_name)
+            if len(values) == 1 and isinstance(values[0], str):
+                raw = values[0].strip()
+                if raw.startswith("["):
+                    import json
+
+                    try:
+                        parsed = json.loads(raw)
+                    except json.JSONDecodeError:
+                        parsed = None
+                    if isinstance(parsed, list):
+                        return parsed
+            return values
+        return super().get_value(dictionary)
 
 
 class CareerApplySerializer(serializers.Serializer):
     job_id = serializers.IntegerField()
     name = serializers.CharField(max_length=120)
     phone = serializers.CharField(max_length=20)
+    positions = PositionListField(allow_empty=False)
+    note = serializers.CharField(max_length=2000, required=False, allow_blank=True, default="")
     cv = serializers.FileField()
 
     def validate_name(self, value):
@@ -531,6 +561,18 @@ class CareerApplySerializer(serializers.Serializer):
 
     def validate_phone(self, value):
         return normalize_phone(value)
+
+    def validate_positions(self, value):
+        seen = []
+        for item in value:
+            if item not in seen:
+                seen.append(item)
+        if not seen:
+            raise serializers.ValidationError("Please choose at least one position.")
+        return seen
+
+    def validate_note(self, value):
+        return (value or "").strip()
 
     def validate_cv(self, value):
         from .images import validate_cv_file
@@ -579,6 +621,8 @@ class CareerApplyView(APIView):
             job=job,
             name=data["name"],
             phone=data["phone"],
+            positions=data["positions"],
+            note=data.get("note") or "",
         )
         application.cv = data["cv"]
         application.full_clean()

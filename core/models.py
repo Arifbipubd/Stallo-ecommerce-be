@@ -659,7 +659,13 @@ class JobPost(models.Model):
         RIDER = "rider", "Rider"
         CASHIER = "cashier", "Cashier"
 
-    role = models.CharField(max_length=20, choices=Role.choices)
+    role = models.CharField(
+        max_length=20,
+        choices=Role.choices,
+        blank=True,
+        default="",
+        help_text="Unused. Applicants pick positions on the website.",
+    )
     title = models.CharField(max_length=120)
     blurb = models.TextField(max_length=800, blank=True, default="")
     description = models.TextField(
@@ -677,8 +683,7 @@ class JobPost(models.Model):
         verbose_name_plural = "job posts"
 
     def save(self, *args, **kwargs):
-        if not (self.title or "").strip():
-            self.title = self.get_role_display()
+        self.title = (self.title or "").strip()
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -691,6 +696,8 @@ class JobApplication(models.Model):
     job = models.ForeignKey(JobPost, on_delete=models.CASCADE, related_name="applications")
     name = models.CharField(max_length=120)
     phone = models.CharField(max_length=20)
+    positions = models.JSONField(default=list, blank=True)
+    note = models.TextField(max_length=2000, blank=True, default="")
     cv = models.FileField(upload_to=cv_file_path, validators=[validate_cv_file])
     is_read = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -702,6 +709,10 @@ class JobApplication(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["job", "phone"], name="uniq_job_application_phone"),
         ]
+
+    def position_labels(self):
+        labels = dict(JobPost.Role.choices)
+        return [labels.get(value, value) for value in (self.positions or [])]
 
     def __str__(self):
         return f"{self.name} · {self.job_id}"

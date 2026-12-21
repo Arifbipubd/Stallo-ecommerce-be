@@ -2083,14 +2083,10 @@ class AdminFeedbackDetailView(APIView):
 
 # --- careers -----------------------------------------------------------------
 
-JOB_ROLES = {c[0] for c in JobPost.Role.choices}
-
 
 def _job_row(job) -> dict:
     return {
         "id": job.pk,
-        "role": job.role,
-        "role_label": job.get_role_display(),
         "title": job.title,
         "blurb": job.blurb,
         "description": job.description,
@@ -2130,14 +2126,18 @@ def _cv_url(application, request):
 
 def _application_row(row, request) -> dict:
     job = row.job
+    labels = row.position_labels()
     return {
         "id": row.pk,
         "job_id": row.job_id,
         "job_title": job.title if job else "",
-        "role": job.role if job else "",
-        "role_label": job.get_role_display() if job else "",
+        "positions": row.positions or [],
+        "position_labels": labels,
+        "role": (row.positions or [None])[0] or "",
+        "role_label": ", ".join(labels),
         "name": row.name,
         "phone": row.phone,
+        "note": row.note or "",
         "cv": _cv_url(row, request),
         "cv_name": (row.cv.name or "").rsplit("/", 1)[-1] if row.cv else "",
         "is_read": row.is_read,
@@ -2146,12 +2146,17 @@ def _application_row(row, request) -> dict:
 
 
 class AdminJobWriteSerializer(serializers.Serializer):
-    role = serializers.ChoiceField(choices=JobPost.Role.choices)
-    title = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
+    title = serializers.CharField(max_length=120)
     blurb = serializers.CharField(max_length=800, required=False, allow_blank=True, default="")
     description = serializers.CharField(max_length=8000, required=False, allow_blank=True, default="")
     is_active = serializers.BooleanField(required=False, default=True)
     sort_order = serializers.IntegerField(required=False, default=0, min_value=0)
+
+    def validate_title(self, value):
+        title = (value or "").strip()
+        if len(title) < 2:
+            raise serializers.ValidationError("Please enter a job title.")
+        return title
 
 
 @extend_schema(tags=["Admin"])
@@ -2167,7 +2172,6 @@ class AdminJobListView(APIView):
                 Q(title__icontains=q)
                 | Q(blurb__icontains=q)
                 | Q(description__icontains=q)
-                | Q(role__icontains=q)
             )
         paginator = AdminPagination()
         page = paginator.paginate_queryset(qs, request, view=self)
@@ -2178,8 +2182,7 @@ class AdminJobListView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         job = JobPost.objects.create(
-            role=data["role"],
-            title=(data.get("title") or "").strip(),
+            title=data["title"],
             blurb=(data.get("blurb") or "").strip(),
             description=(data.get("description") or "").strip(),
             is_active=data.get("is_active", True),
@@ -2189,7 +2192,7 @@ class AdminJobListView(APIView):
             request,
             action=PanelActivity.Action.JOB_CREATE,
             target=str(job.pk),
-            message=f"Added job “{job.title}” ({job.get_role_display()})",
+            message=f"Added job “{job.title}”",
         )
         return Response(_job_row(job), status=status.HTTP_201_CREATED)
 
@@ -2208,10 +2211,8 @@ class AdminJobDetailView(APIView):
         serializer = AdminJobWriteSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        if "role" in data:
-            job.role = data["role"]
         if "title" in data:
-            job.title = (data.get("title") or "").strip() or job.get_role_display()
+            job.title = data["title"]
         if "blurb" in data:
             job.blurb = (data.get("blurb") or "").strip()
         if "description" in data:
@@ -2262,6 +2263,8 @@ class AdminJobApplicationListView(APIView):
                 Q(name__icontains=q)
                 | Q(phone__icontains=q)
                 | Q(job__title__icontains=q)
+                | Q(note__icontains=q)
+                | Q(positions__icontains=q)
             )
         paginator = AdminPagination()
         page = paginator.paginate_queryset(qs, request, view=self)

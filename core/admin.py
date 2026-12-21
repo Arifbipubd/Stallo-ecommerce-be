@@ -305,8 +305,8 @@ class CustomerFeedbackAdmin(admin.ModelAdmin):
 
 @admin.register(JobPost)
 class JobPostAdmin(admin.ModelAdmin):
-    list_display = ("title", "role", "is_active", "sort_order", "created_at")
-    list_filter = ("role", "is_active")
+    list_display = ("title", "is_active", "sort_order", "created_at")
+    list_filter = ("is_active",)
     search_fields = ("title", "blurb", "description")
 
     def _allowed(self, request) -> bool:
@@ -333,8 +333,8 @@ class JobPostAdmin(admin.ModelAdmin):
 @admin.register(JobApplication)
 class JobApplicationAdmin(admin.ModelAdmin):
     list_display = ("name", "phone", "job", "is_read", "created_at")
-    list_filter = ("is_read", "job__role", "created_at")
-    search_fields = ("name", "phone", "job__title")
+    list_filter = ("is_read", "created_at")
+    search_fields = ("name", "phone", "job__title", "note")
     readonly_fields = ("created_at",)
 
     def _allowed(self, request) -> bool:
